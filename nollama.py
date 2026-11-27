@@ -2326,6 +2326,7 @@ class DeviceSlot:
         self.last_used = time.time()     # for idle-unload watchdog
         self.model_dir = None            # remembered so we can reload after unload
         self.last_ttft_ms = None         # last request's time-to-first-token (prefix-cache hit ≈ low)
+        self.recent_prompts = []         # last few request texts, newest last (_prefix_note)
         self.prewarmed = False           # did _prewarm_slot succeed for this load
         self.supports_prefix_cache = True  # every DeviceSlot; Whisper/Embed slots lack the attr (getattr default False)
         self.kv_pool_gb = 0              # resolved KV pool for THIS slot (_resolve_kv_pool)
@@ -4679,6 +4680,64 @@ def _tools_supported(slot):
     return bool(slot) and slot.device_name in ("GPU", "CPU")
 
 
+PREFIX_NOTE_KEEP = 6   # request texts remembered per slot for _prefix_note
+
+
+def _common_prefix_len(a, b):
+    """Length of the common prefix of two strings.
+
+    Why a binary search over str.startswith and not a character loop: agent
+    prompts run to hundreds of thousands of characters and this is on the
+    request path; startswith compares in C.
+    In: two strings. Out: the number of leading characters they share.
+    """
+    lo, hi = 0, min(len(a), len(b))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a.startswith(b[:mid]):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _prefix_note(slot, text_prompt):
+    """Say how much of this request's text an earlier request on the slot already had.
+
+    Why: genai reports no cached-token count on LLMPipeline/VLMPipeline
+    [OBSERVED 2026-11-27, genai 2026.4.1.0-3408: get_metrics exists only on
+    ContinuousBatchingPipeline], so a long TTFT cannot be told apart as "much
+    new text" or "the prefix cache did not hit" from the log alone. With the
+    new-character count beside the TTFT, a hit shows as TTFT in proportion to
+    `new`, a miss as TTFT in proportion to the whole prompt. `best` differs
+    from `prev` when another agent's request came in between.
+    The text is the messages' content joined, not the rendered chat template:
+    tool schemas and tool-call arguments are not in it, so the counts are a
+    proxy for the token prefix, not the runtime's own figure [INFERRED].
+
+    In: the slot and the request text. Out: a log fragment such as
+    ", prev 96354 (61%), new 60929" (plus "best ..." when an older request
+    matches further), or "" for the slot's first request. Remembers the text
+    on the slot, newest last, PREFIX_NOTE_KEEP deep. Never raises.
+    """
+    try:
+        recent = slot.recent_prompts
+        note = ""
+        if recent and text_prompt:
+            prev = _common_prefix_len(text_prompt, recent[-1])
+            best = max(_common_prefix_len(text_prompt, old) for old in recent)
+            size = len(text_prompt)
+            note = f", prev {prev} ({100 * prev // size}%)"
+            if best > prev:
+                note += f", best {best} ({100 * best // size}%)"
+            note += f", new {size - best}"
+        recent.append(text_prompt)
+        del recent[:-PREFIX_NOTE_KEEP]
+        return note
+    except Exception:
+        return ""
+
+
 def _maybe_capture_prewarm(raw_messages):
     """Save a big (agent) prompt to PREWARM_FILE so the next startup can warm
     the prefix cache. Debounced on the system prompt — written once per distinct
@@ -5256,7 +5315,8 @@ def chat_completions():
     tag = f"{n_images} image{'s' if n_images != 1 else ''}, " if n_images else ""
     stream_tag = " (stream)" if stream else ""
     print(f"\n{datetime.now():%H:%M:%S} <- [{slot.device_name}] {tag}"
-          f"{len(text_prompt)} chars, max_tokens={max_tokens}{stream_tag}",
+          f"{len(text_prompt)} chars{_prefix_note(slot, text_prompt)}, "
+          f"max_tokens={max_tokens}{stream_tag}",
           flush=True)
 
     t0 = time.perf_counter()
