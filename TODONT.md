@@ -2046,3 +2046,28 @@ run is not served.
 through `OVModelForCausalLM`, and has failed on bare openvino_genai for more
 than one release. Recover the code from git (`git log -S OptimumSlot`); the
 last version is the parent of the N-033 commit.
+
+## Running Intel's WWB tool from an export venv (2026-12-07)
+
+**Tried:** `pip install --no-deps` of `whowhatbench` (openvino.genai
+`tools/who_what_benchmark`, master `349f671`) into the 285K's
+`venv-nemotron-main-nightly`, to give optimum-intel#2175 the before/after
+similarity number its reviewer asked the contributor for.
+
+**Verdict:** not worth doing in a venv we export from. Removed again.
+
+**Why not:**
+- It does not import without its dependencies (`pandas` is the first
+  miss), and the dependency list is the whole multimodal stack: diffusers,
+  opencv, librosa, speechbrain, torchaudio, lpips, vocos, decord, exact
+  pins on pillow/peft/timm/soundfile.
+- It pins `transformers<=5.13.0`. The bisect venv is on 5.15.1 because that
+  is what #2136 was measured on; installing WWB with its dependencies
+  would move the one variable the bisect held still.
+- Its default dataset has no long prompts (Intel, on #2136, 2026-12-07),
+  so it would not have shown this bug anyway. Our needle does.
+
+**Re-evaluate if:** an upstream reviewer asks *us* for a WWB number. Then
+give it its own venv, and generate the reference on a box with RAM to
+spare: the PyTorch reference for a 16k prompt needed the prefill fed in
+1024-token pieces on CPU (T-056).

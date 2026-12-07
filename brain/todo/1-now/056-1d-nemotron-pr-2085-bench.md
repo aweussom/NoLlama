@@ -152,8 +152,16 @@ PowerShell function returned its Step output along with the python path).
   CPU fallback scan wants ~100 GB at 16k in one call; `C:\devel\nemotron\
   tf-needle-*.out`): as shipped, `time_step_limit=(0.001, inf)` → "We don't
   have context", no code; every mixer set to `(0, inf)` → '7341'. So the
-  bug is upstream, in transformers, and transformers#48989 (approved, open
-  since 2026-09-21) is the fix; optimum-intel follows it once merged.
+  bug is upstream, in transformers; transformers#48989 fixed it (merged
+  2026-11-23, in 5.25.0). optimum-intel still clamps: #2175 is the open fix.
+  **#2175 at head `42bb9c50` passes** [OBSERVED 2026-12-07]: Nano-4B
+  exported from it on the 285K (same venv as the bisect, transformers
+  5.15.1), plain int4 and gs128+adjust, needle 1k/4k/16k '7341' on the 285K
+  CPU and iGPU (nightly 2026.5.1; `C:\devel\nemotron\pr2175.log`), and the
+  plain int4 one on the B60 (2026.5.0 release, driver 32.0.101.8976) and the
+  5950X CPU. Main's gs64 export on the same B60 and runtime still fails
+  16k. The IRs: `D:\models-llm\nemotron\` here (`-main` and
+  `-pr2175-42bb9c50-gs64`). Posted on the PR, issuecomment-7491822117.
   Both models have `time_step_min` 0.001, yet Lightning passes 16k
   on main. Why only Nano: heads trained to dt < 0.001 for long memory decay
   faster once clamped up [INFERRED — dumping Nano's dt_bias / per-head dt

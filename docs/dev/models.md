@@ -438,6 +438,34 @@ chat on the NPU the same day. Not run on NPU 3.
   probe's control arm is correct at 351 tokens and degenerate at 6,230.
   Reported upstream as optimum-intel#2086 (2026-10-27).
 
+  **It is the KV cache, not the export** — a contributor's diagnosis on
+  #2086 (2026-12-06), reproduced here [OBSERVED 2026-12-07, B60, driver
+  32.0.101.8976, OpenVINO/genai 2026.5.0 release, our fp16 export, bare
+  genai, `scripts/longrope-recall-probe.py`]. Keys cached with the short
+  LongRoPE factors are reused after the graph switches to the long ones
+  past 4096. The table above fails because the probe's lengths share
+  their start and one pipeline serves them all:
+
+  | arm, 2.0k → 12.7k tokens | result |
+  |---|---|
+  | default `LLMPipeline`, one pipeline for all lengths | fails from 4.5k |
+  | default `LLMPipeline`, a fresh pipeline per length | ok to 12.7k |
+  | default `LLMPipeline`, longest first | ok at every length |
+  | prefix caching off, prefill in one piece (`nocache`) | ok to 12.7k |
+  | prefix caching off, default 256-token prefill chunks | fails from 4.5k |
+  | prefix caching on, prefill in one piece | fails from 4.5k |
+  | `ATTENTION_BACKEND=SDPA` | ok to 12.7k |
+
+  The Ryzen CPU gives the same pattern at 2.0k, 4.5k and 7.2k (first,
+  second, fourth, fifth and last rows). Posted on #2086 the same day
+  (issuecomment-7492056349).
+
+  So two things break it separately: reusing blocks cached by a shorter
+  prompt, and a prefill cut in chunks. NoLlama's GPU/CPU slots do both.
+  Intel's `int4` and `int4-cw` exports (optimum-intel 1.21 and 1.27) fail
+  past 4096 on every arm, SDPA included: they predate the long factors
+  and need a re-export.
+
   Possibly the anomaly that started T-047 — the Phi-3.5-mini run that
   "answered the previous turn's question" — was this cliff, not turn
   confusion [GUESS: that run's prompt size was not recorded].
