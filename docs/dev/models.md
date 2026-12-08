@@ -128,6 +128,12 @@ hour-plus one; not probed there. Its tasks run 3-4x longer than Qwen3-14B's
 on the same card (50-166 s), mostly reasoning: it always thinks, and
 `enable_thinking` does not reach it.
 
+Flagged `"agent": true` on 2026-12-08, with that limit in its registry notes.
+The flag does not yet put it in `install.ps1`'s coding menu, which reads
+LLMs only: `Get-AgentLocal` filters local models to `Type -eq "llm"`, and the
+download list is `$Registry.gpu_llm | Where agent`. Glimmer is a `gpu_vlm`
+entry, so it shows up under Vision and not under Coding agent.
+
 Unexplained, not blocking: OpenCode's stdout in some passing runs ends with
 tool markup as text (`<function=read>...</tool_call>`, no opening
 `<tool_call>`), though the server parsed that call. A simulation of the
@@ -374,6 +380,33 @@ Matters only for `--device NPU` by hand: the installer stopped offering
 chat on the NPU the same day. Not run on NPU 3.
 
 ### Chat and vision models
+
+- **Every registry model on the B60 box, re-checked on OpenVINO/genai 2026.5.0**
+  [OBSERVED 2026-12-08, B60, driver 32.0.101.8976, openvino
+  2026.5.0-23836, genai 2026.5.0.0-3636]. Twelve entries are on disk there.
+  Bare `bare-probe.py` on GPU: every row OK on all twelve (132 rows). Then
+  each one under the server, judged on the answer: `17 x 3` blocking and
+  streamed (must contain 51), a `get_weather` tool call (must name Oslo),
+  and for VLMs a red/blue image (must name both).
+
+  | model | text | stream | tool | image |
+  |---|---|---|---|---|
+  | Qwen3.5-4B, Qwen2.5-VL-3B, gemma-4-E2B, Qwen3-VL-8B, gemma-4-E4B, gemma-4-26B-A4B, Qwen3.8-27B, Muse Glimmer 30B | ok | ok | ok | ok |
+  | Qwen3-14B, Qwen3-Coder-30B-A3B | ok | ok | ok | - |
+  | SmolLM3-3B-int4-cw, Phi-3.5-mini-int4-cw (NPU entries) | ok | ok | **fail** | - |
+
+  The two tool failures are not the runtime. 2026.4.1 gives the same output
+  byte for byte: SmolLM3 echoes the schema, Phi-3.5-mini calls with `{}`.
+  Both are NPU entries, and the NPU never gets tools. The same goes for
+  Phi-3.5-mini-cw's "I'm Ph's artificial intelligence" in the bare probe,
+  which is identical on 2026.4.1.
+
+  **One regression, fixed on our side:** a VLM pipeline that throws in the
+  sampler stays broken on 2026.5.0 (Phi-3.5-vision's placeholder assert;
+  `TODONT.md`, "Phi-3.5-vision as a GPU VLM entry", update 2026-12-08).
+  Minimal repro, bare genai, plain or CB backend: one image generate with
+  `repetition_penalty=1.05`, then `Say hello.` with no penalty. That fails on
+  2026.5.0 and answers on 2026.4.1. A new `VLMPipeline` answers on both.
 
 - **LFM2.5-24B-A2B (INT4) on GPU — converts and runs, but read the caveat**
   [OBSERVED 2026-10-14]. Released 2026-10-13; `lfm2_moe`, 24B total / 2B

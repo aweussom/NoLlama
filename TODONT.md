@@ -28,9 +28,10 @@ continuous-batching backend does not implement. Every GPU/CPU VLM slot
 runs on that backend because that is where prefix caching lives, so the
 swap and the cache are mutually exclusive.
 
-**Last checked:** genai 2026.4.0.0-3407, 2026-10-02, 140V, Qwen2.5-VL-3B on
-the CB backend: `set_chat_template` still throws `Chat mode is not supported`.
-Holds.
+**Last checked:** genai 2026.5.0.0-3636, 2026-12-08, B60, Qwen2.5-VL-3B on
+the CB backend: `set_chat_template` still throws at
+`continuous_batching_adapter.hpp:153`. Holds. (Before that: 2026.4.0.0-3407,
+2026-10-02, 140V, same result.)
 
 **What shipped instead:** render the prompt ourselves through the
 pipeline's tokenizer — `Tokenizer.apply_chat_template(raw_messages, True,
@@ -845,9 +846,20 @@ Intel-GPU-only repro is one they may not be able to run. The report carries
 an 18-line CPU-only script against their own published model, and the full
 matrix: genai 2026.3 and 2026.5, CPU plus three Arc GPUs, both backends.
 
-**Last checked:** genai 2026.4.0.0-3407, 2026-10-02, 140V, `bare-probe.py`:
-image + `repetition_penalty=1.05` still asserts, every other row OK. The
-guard stays; genai#4405 is open.
+**Last checked:** genai 2026.5.0.0-3636, 2026-12-08, B60, `bare-probe.py`:
+image + `repetition_penalty=1.05` still asserts. The guard stays; genai#4405
+is open. (Before that: 2026.4.0.0-3407, 2026-10-02, 140V.)
+
+**Update 2026-12-08: on 2026.5.0 the retry alone no longer saves it.** The
+pipeline that threw stays broken: every later generate fails the same check,
+text turns and penalty-free turns included, on the plain and the CB backend,
+and `finish_chat()` does not clear it; 2026.4.1 failed only the one request.
+Through the server that was four of four turns failed after the first,
+until a restart. The retry now runs on a freshly built pipeline
+(`_rebuild_vlm_pipe`, once per load), and all four turns pass on 2026.5.0,
+streaming and not. A KV-pool overflow does not poison the pipeline (it is
+refused before the request is scheduled), so the rebuild is keyed to this
+error only. Minimal repro in `docs/dev/models.md` (2026.5.0 re-check).
 
 ## Pointing every Gemma download at our own re-exports (2026-09-01)
 

@@ -20,10 +20,10 @@ Where this repo lives and where most measurements are taken.
 | GPU | **Intel Arc Pro B60, 24 GB, discrete** (Battlemage, XMX), driver `32.0.101.8976` (Arc Pro Q3.26 WHQL, Intel's current Arc Pro release; installed 2026-10-19, Intel's updater reports up to date 2026-10-25). The laptop's `32.0.101.9xxx` is the consumer Arc branch — not comparable — **plus an AMD Radeon RX 580**, so it is not a single-vendor box after all |
 | NPU | **none** |
 | RAM | 32 GB |
-| OS | Windows 11 Pro 26200 |
+| OS | Windows 11 Pro 26300 (was 26200; seen 2026-12-08) |
 | WSL | 2.7.12.0, Ubuntu 24.04.4, kernel 6.18.33.2-2 |
 | Docker | Docker Desktop 4.87.0 / engine 29.7.2 |
-| venvs | `venv` — **OpenVINO 2026.4.1 + genai 2026.4.1.0, upgraded from 2026.4.0 on 2026-10-11**; `venv-nightly` (2026.5.0-23394, refreshed the same day) |
+| venvs | `venv` — **OpenVINO 2026.5.0 + genai 2026.5.0.0, upgraded from 2026.4.1 on 2026-12-08; anything measured here before that is a 2026.4.1 number**; `venv-2026.5/` (genai 2026.5.0.0-3636, the #2086 reproduction; now the same stack as `venv`); `venv-nightly` (2026.5.0-23394, refreshed 2026-10-11) |
 
 **The clean Intel GPU test.** No other GPU vendor in play, so an enumeration
 result here is unambiguous. Also where the Docker work happens (#31) — the

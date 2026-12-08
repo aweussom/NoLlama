@@ -33,7 +33,7 @@ Two, not interchangeable. Activate before running.
 
 | venv | Built by | Stack | Use for |
 |---|---|---|---|
-| `venv/` | `install.ps1` | `requirements.txt` — OpenVINO 2026.4 release + genai 2026.4, transformers `<5` (4.57.6), optimum-intel `>=1.27` | Everything normal. **Qwen3-Next conversions must use this one** — the exporter refuses to run on transformers 5.x |
+| `venv/` | `install.ps1` | `requirements.txt` — floor OpenVINO/genai 2026.4.1, so a fresh install gets the latest release (2026.5.0 since 2026-11-30; every registry model on the B60 box re-checked on it 2026-12-08), transformers `<5` (4.57.6), optimum-intel `>=1.27` | Everything normal. **Qwen3-Next conversions must use this one** — the exporter refuses to run on transformers 5.x |
 | `venv-nightly/` | `install.ps1 -Nightly` | `requirements-nightly.txt` + nightly OpenVINO/genai/tokenizers wheels (2026.5.x), transformers `==5.2`, optimum-intel from git | Dating an upstream fix before it reaches a release (LFM2 on NPU 4, #37501, whisper on NPU 4). No `models.json` entry needs it since 2026.3.1; kept on purpose (N-002, 2026-10-24) |
 
 Things that keep biting:

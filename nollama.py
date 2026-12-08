@@ -2954,11 +2954,48 @@ class DeviceSlot:
         except Exception:
             pass
 
+    def _rebuild_vlm_pipe(self):
+        """Replace the pipeline with a fresh one before the penalty-free retry.
+
+        Why: on genai 2026.5.0 a generate that throws in the sampler leaves
+        the pipeline broken: every later generate fails with the same
+        `prompt_id < vocab_size` check, text turns and penalty-free turns
+        included, plain and continuous-batching backends alike, and
+        finish_chat() does not clear it. Only a new pipeline does. 2026.4.1
+        failed only the one request [OBSERVED 2026-12-08, B60, driver
+        32.0.101.8976, Phi-3.5-vision-instruct-int4-ov, bare genai and
+        through the server: 2026.5.0 failed all four turns after the first,
+        2026.4.1 passed all four]. A KV-pool overflow is refused before the
+        request enters the scheduler and does not poison, so this is called
+        for the placeholder-bounds error only.
+
+        Cost: one pipeline build, once per load, because the guard skips the
+        penalty up front after that. The prefix cache starts empty.
+
+        In: nothing; caller holds self.lock, self.pipe is a VLM pipe that
+        just threw. Out: self.pipe rebuilt in place, status unchanged. If the
+        build raises, the slot goes to idle_unloaded via _reload_failed (the
+        next request reloads) and the error propagates.
+        """
+        print(f"{datetime.now():%H:%M:%S} -- [{self.device_name}] rebuilding the "
+              f"pipeline before the retry (a failed generate leaves it unusable)",
+              flush=True)
+        self.pipe = None
+        import gc
+        gc.collect()  # free the old pipe's KV pool before allocating a new one
+        try:
+            self._build_pipeline(self.model_dir, True)
+        except Exception as e:
+            self._reload_failed(e)
+            raise
+        self.prewarmed = False
+
     def generate_vlm(self, text_prompt, images, gen, raw_prompt=False, usage=None):
         """VLM generate — images optional.
 
         Retries once without the repetition penalty when the model turns out
-        to encode image placeholders out of vocab; see _vlm_penalty_guard.
+        to encode image placeholders out of vocab, on a rebuilt pipeline
+        (_rebuild_vlm_pipe); see _vlm_penalty_guard.
         A poisoned driver context takes the slot out of service instead, and
         does it before any other recovery runs — see the handler below.
         `raw_prompt` says text_prompt is already a rendered chat prompt
@@ -2996,6 +3033,7 @@ class DeviceSlot:
                 self._rep_penalty_breaks_images = True
                 self._warn_penalty_disabled()
                 gen.repetition_penalty = 1.0
+                self._rebuild_vlm_pipe()  # genai 2026.5.0: the pipe that threw stays broken
                 result = self._vlm_generate_once(text_prompt, images, gen)
             self.last_used = time.time()
         extract_usage(result, usage)
@@ -3239,6 +3277,7 @@ class DeviceSlot:
                         self._rep_penalty_breaks_images = True
                         self._warn_penalty_disabled()
                         gen.repetition_penalty = 1.0
+                        self._rebuild_vlm_pipe()  # see generate_vlm
                         result = self.pipe.generate(**kwargs)
                     self.last_used = time.time()
                 extract_usage(result, usage)

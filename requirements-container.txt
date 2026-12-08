@@ -9,9 +9,10 @@
 # runtime pins move. Nothing enforces it; there is no second source of truth
 # worth building for five lines.
 flask
-openvino>=2026.1.0
-openvino-genai>=2026.1.0.0
-openvino-tokenizers>=2026.1.0.0
+# Same floor as requirements.txt (openvino#38100); a fresh build gets 2026.5.0.
+openvino>=2026.4.1
+openvino-genai>=2026.4.1.0
+openvino-tokenizers>=2026.4.1.0
 pillow>=10.3.0
 numpy>=1.26.4
 soundfile>=0.12.0
