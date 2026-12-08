@@ -186,8 +186,11 @@ function Get-FailureKind {
     Push-Location $Dir
     # The harness writes its own logs and opencode.json into this dir; left in,
     # they made the tree look dirty on every run, so "changed nothing" was
-    # unreachable and every no-op run read as "wrote somewhere else".
-    $dirty = @(git status --porcelain 2>$null | Where-Object { $_ -notmatch '\.log(\.err|\.diff)?$|opencode\.json$|__pycache__' })
+    # unreachable and every no-op run read as "wrote somewhere else". The
+    # empty stdin file (Invoke-Task) is the harness's too: left out of this
+    # list, a turn that ended on an unparsable call was labelled "wrote
+    # somewhere other than calc.py: ?? .probe-stdin" [OBSERVED 2026-12-08].
+    $dirty = @(git status --porcelain 2>$null | Where-Object { $_ -notmatch '\.log(\.err|\.diff)?$|opencode\.json$|__pycache__|\.probe-stdin$' })
     Pop-Location
     if ($dirty | Where-Object { $_ -match "calc\.py" }) { $edited = $true }
 

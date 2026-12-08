@@ -127,7 +127,7 @@ flowchart TB
   tool_stream --> splitter
   tool_stream --> gate
 
-  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text<br/>(GenAI strips the markers)"]
+  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text,<br/>and 'assistant to=NAME' glued onto a<br/>call's markup closes think, header dropped<br/>(GenAI strips the markers)"]
   stream_vlm_tokens --> atem
   atem --> splitter
 

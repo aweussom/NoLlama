@@ -86,7 +86,10 @@ Qwen2.5-Coder-14B writes valid Python at 6-8 tok/s and cannot call a tool
 
 **A tier-2 FAIL counts only once the model has run in its own tool dialect.**
 Our default rendering speaks Qwen3-Coder XML to every model;
-`--tool-template native` renders the model's own template. Neither dialect
+`--tool-template native` renders the model's own template — **on LLM slots
+only**. A VLM slot (Muse Glimmer, Qwen3.8, gemma-4) always gets Qwen-XML, so a
+VLM's "native" run is a repeat of its Qwen-XML run; the server says so since
+2026-12-08, and for a VLM the dialect rule cannot be met until it can. Neither dialect
 rescued the 16 GB candidates [OBSERVED 2026-09-23, 140V, OpenVINO 2026.4,
 transcripts in `bench/agent-probe/`]:
 
@@ -104,6 +107,32 @@ B60, driver 32.0.101.8805, OpenVINO 2026.4] fail the same way the 140V's do,
 three times faster, so the laptop iGPU was never the variable. Since 2026-09-24 the probe verifies
 against the fixture's original tests and keeps each task's diff, so a
 rewrite-the-tests pass can no longer happen unseen.
+
+### Muse Glimmer 30B: 0/6, then 4/4 — both failures were ours (2026-12-08)
+
+[OBSERVED 2026-12-08, Arc Pro B60, driver 32.0.101.8976, OpenVINO/genai
+2026.4.1, Intel's `Muse-Glimmer-30B-int4-ov`, auto 3 GB KV pool,
+`--idle-timeout 0`, OpenCode 1.18.30, Qwen-XML only — `--tool-template
+native` does not reach a VLM slot, see above. Two more runs are left out:
+their OpenCode was killed, and their server swapped, mid-task by us.]
+
+| server | fix | feature | what happened |
+|---|---|---|---|
+| as shipped | 0/3 | 0/3 | every call stayed inside `<think>`: Glimmer writes `assistant to=glob<tool_call>...`, and `_AtemPlainFilter` closed the think block only for ATEM markup. Labelled "never called a tool"; the model had called one in every turn |
+| + channel-header fix | 1/2 | 2/2 | the one FAIL: `</tool_call>` before `</function>` at the fix task's first `bash`, byte-identical in two runs, so the call was dropped and the turn ended |
+| + mis-nested-close recovery | **2/2** | **2/2** | fix 161-175 s, feature 498-598 s. The feature task crossed OpenCode's 32k context and was compacted mid-task, and still passed |
+
+A clean sweep, so it qualifies for `"agent": true` — on a 24 GB discrete GPU.
+On the 140V it decodes ~2.5 tok/s, which makes a 500-second B60 task an
+hour-plus one; not probed there. Its tasks run 3-4x longer than Qwen3-14B's
+on the same card (50-166 s), mostly reasoning: it always thinks, and
+`enable_thinking` does not reach it.
+
+Unexplained, not blocking: OpenCode's stdout in some passing runs ends with
+tool markup as text (`<function=read>...</tool_call>`, no opening
+`<tool_call>`), though the server parsed that call. A simulation of the
+same turn through filter, splitter and gate at every chunk size leaks
+nothing, so where it comes from is open.
 
 ## Two traps when re-exporting a model yourself (2026-08-21)
 

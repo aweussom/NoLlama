@@ -1724,6 +1724,10 @@ def explain_genai_error(e, slot=None):
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 _FUNCTION_RE = re.compile(r"<function=([^>\s]+)\s*>(.*?)</function>", re.DOTALL)
+# A <function=NAME> whose </function> never came before the block's
+# </tool_call> — only ever tried inside an already-delimited <tool_call> block.
+_FUNCTION_OPEN_RE = re.compile(r"<function=([^>\s]+)\s*>(.*)", re.DOTALL)
+_ORPHAN_CLOSE_RE = re.compile(r"</(?:function|tool_call)>\s*")
 _PARAM_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL)
 # Muse Glimmer ATEM protocol (see the model's chat_template.jinja)
 _ATEM_BLOCK_RE = re.compile(
@@ -2154,6 +2158,17 @@ def parse_tool_calls(text, tools):
     JSON-in-<tool_call>, Muse Glimmer ATEM blocks, Mistral [TOOL_CALLS], Llama
     <|python_tag|>, DeepSeek's <｜tool▁calls▁begin｜> blocks, and a bare JSON
     fallback.
+
+    Why the one recovery: a Qwen-XML call whose </tool_call> comes before its
+    </function> is still taken, with the orphaned closing tags dropped from
+    content. Muse Glimmer emits exactly that, deterministically, at one step
+    of the agent probe's fix task, and the lost call ended the turn
+    [OBSERVED 2026-12-08, B60, byte-identical in two runs]. Only inside a
+    <tool_call> block, so prose mentioning <function=...> is never a call.
+
+    In: generated text (think spans already split off) and the request's
+    tools. Out: (content, calls); content loses the call markup and, when a
+    call was found, any orphaned </function> / </tool_call>.
     """
     param_types = _tool_param_types(tools)
     known = set(param_types)
@@ -2172,7 +2187,10 @@ def parse_tool_calls(text, tools):
         content = _TOOL_CALL_RE.sub("", text).strip()
         for block in blocks:
             block = block.strip()
-            m = _FUNCTION_RE.search(block)
+            # Mis-nested close (</tool_call> before </function>): the block is
+            # already delimited, so an unclosed <function=...> in it is a
+            # slipped tag, not prose.
+            m = _FUNCTION_RE.search(block) or _FUNCTION_OPEN_RE.match(block)
             if m:
                 name = m.group(1).strip()
                 args = {}
@@ -2189,6 +2207,10 @@ def parse_tool_calls(text, tools):
                 name, args = _extract_name_args(obj)
                 if name:
                     add(name, args)
+        if tool_calls:
+            # The tail of a mis-nested call ('</function>\n</tool_call>') is
+            # left outside every block; it is markup, never an answer.
+            content = _ORPHAN_CLOSE_RE.sub("", content).strip()
         return content, tool_calls
 
     # Muse Glimmer native: ATEM <atem:function_calls> blocks (the model's own
@@ -3406,20 +3428,33 @@ class _AtemPlainFilter:
     verified against real VLMPipeline output (B60).
 
     Surface: to=self content -> <think>...</think>,
-    to=user -> plain text; ATEM XML tool calls are ordinary text and pass
-    through to parse_tool_calls. A tool turn ends in a to=<name> channel
-    rather than to=user, so the think block also closes at the first
-    <atem:function_calls> — any 'assistant to=<name>' header glued in front
-    of it stays hidden inside the think block (channel names are glued to
-    their content; there is no delimiter to split them out reliably).
+    to=user -> plain text; tool calls are ordinary text and pass through to
+    parse_tool_calls. A tool turn switches to a to=<name> channel instead of
+    to=user, and that header — 'assistant to=<name>' glued straight onto the
+    call's opening '<' — closes the think block and is dropped, before the
+    first call and between calls alike. The '<' is the delimiter: a channel
+    name is glued to its content, so the name ends where the markup starts.
+    A bare <atem:function_calls> with no header still closes the block too.
+
+    Why the header and not the markup: the call's markup depends on our
+    rendering. Under the default Qwen-XML tool prompt Glimmer writes
+    'assistant to=glob<tool_call>...', and keying on <atem:function_calls>
+    alone left every such call inside <think>: it went out as
+    reasoning_content and OpenCode saw an empty turn [OBSERVED 2026-12-08,
+    B60, agent probe 0/6, all "never called a tool", --debug raw dump].
+
     Necessarily more fragile than keying on markers — 'assistant to=user'
     could legitimately occur inside reasoning content — but the alternative
-    is raw channel soup in every client.
+    is raw channel soup in every client. A recipient mentioned in prose is
+    not followed by '<', so it stays reasoning.
     """
 
     _OPENERS = ("to=self", "to=user")
     _SWITCH = "assistant to=user"
     _TOOL_XML = "<atem:function_calls>"
+    _HDR = "assistant to="
+    # A tool channel: any recipient but user/self, glued onto a call's '<'.
+    _TOOL_HDR = re.compile(r"assistant to=(?!(?:user|self)(?![\w.]))[\w.]+(?=<)")
 
     def __init__(self):
         """Fresh filter, one per generation — state below is per-stream."""
@@ -3434,7 +3469,29 @@ class _AtemPlainFilter:
                 if mk.startswith(self._buf[-ln:]):
                     best = max(best, ln)
                     break
-        return best
+        return max(best, self._header_tail())
+
+    def _header_tail(self):
+        """Length of the buffer tail that could still become a tool-channel header.
+
+        Why: the header is only recognisable once the '<' after the recipient
+        name arrives, and a chunk can end anywhere in 'assistant to=glob'.
+        Emitting that tail early would leak the header into reasoning or into
+        the content beside the call.
+
+        In: the current buffer. Out: 0 when the tail cannot grow into a
+        header; otherwise how many trailing characters to hold. A finished
+        name followed by anything but '<' or a name character is prose, not a
+        header, so it is never held.
+        """
+        buf = self._buf
+        k = buf.rfind(self._HDR)
+        if k >= 0 and re.fullmatch(r"[\w.]*", buf[k + len(self._HDR):]):
+            return len(buf) - k
+        for ln in range(min(len(buf), len(self._HDR) - 1), 0, -1):
+            if self._HDR.startswith(buf[-ln:]):
+                return ln
+        return 0
 
     def feed(self, text):
         """Translate one detokenized chunk; safe to call with any split point.
@@ -3472,18 +3529,24 @@ class _AtemPlainFilter:
                 self._state = "answer"  # no header at all — pass through
                 continue
             if self._state == "think":
+                big = len(self._buf) + 1
                 i = self._buf.find(self._SWITCH)
                 j = self._buf.find(self._TOOL_XML)
-                if i >= 0 and (j < 0 or i < j):
-                    out.append(self._buf[:i] + "</think>\n")
-                    self._buf = self._buf[i + len(self._SWITCH):]
-                    self._state = "answer"
-                    continue
-                if j >= 0:
-                    # Tool call: close the think block and let the ATEM XML
-                    # flow through to parse_tool_calls (marker kept).
-                    out.append(self._buf[:j] + "</think>\n")
-                    self._buf = self._buf[j:]
+                h = self._TOOL_HDR.search(self._buf)
+                pos = {"switch": i if i >= 0 else big,
+                       "xml": j if j >= 0 else big,
+                       "hdr": h.start() if h else big}
+                first = min(pos, key=pos.get)
+                if pos[first] < big:
+                    out.append(self._buf[:pos[first]] + "</think>\n")
+                    if first == "switch":
+                        self._buf = self._buf[i + len(self._SWITCH):]
+                    elif first == "hdr":
+                        # Tool channel: drop the header, keep the call.
+                        self._buf = self._buf[h.end():]
+                    else:
+                        # Bare ATEM call: the marker is the call, keep it.
+                        self._buf = self._buf[j:]
                     self._state = "answer"
                     continue
                 held = self._held_tail()
@@ -3492,8 +3555,15 @@ class _AtemPlainFilter:
                 if emit:
                     out.append(emit)
                 break
-            out.append(self._buf)  # answer: pass through
-            self._buf = ""
+            # answer: pass through, minus the header in front of each further
+            # call ('</tool_call>assistant to=glob<tool_call>').
+            self._buf = self._TOOL_HDR.sub("", self._buf)
+            held = self._header_tail()
+            emit = self._buf[:-held] if held else self._buf
+            self._buf = self._buf[-held:] if held else ""
+            if emit:
+                out.append(emit)
+            break
         return "".join(out)
 
     def close(self):
@@ -5276,6 +5346,15 @@ def chat_completions():
         if (TOOL_TEMPLATE == "native" and slot.model_type == "llm"
                 and slot.model_dir):
             native_prompt = render_native_tool_prompt(slot.model_dir, messages, tools)
+        elif TOOL_TEMPLATE == "native" and not getattr(slot, "_native_vlm_noted", False):
+            # Said once per slot: the startup banner promised native, and a
+            # VLM slot silently getting Qwen-XML instead cost an agent-probe
+            # pass that measured the wrong dialect [OBSERVED 2026-12-08,
+            # Muse Glimmer, byte-identical output under both settings].
+            slot._native_vlm_noted = True
+            print(f"{datetime.now():%H:%M:%S} -- [{slot.device_name}] --tool-template "
+                  f"native has no effect on a {slot.model_type.upper()} slot; tool turns "
+                  f"use our Qwen-XML rendering", flush=True)
     elif tools:
         print(f"{datetime.now():%H:%M:%S} -- [{slot.device_name}] "
               f"tools ignored (GPU-only feature)", flush=True)
