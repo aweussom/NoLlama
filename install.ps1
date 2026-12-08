@@ -167,6 +167,8 @@ function Get-OpenVinoPythonMinors {
     typo in requirements.txt. Asking PyPI instead of hardcoding 3.14 keeps the
     bound from going stale the day OpenVINO adds the next Python.
     [OBSERVED 2026-11-25] 2026.4.1 of both packages: cp310..cp314.
+    [OBSERVED 2026-12-08] 2026.5.0 of both packages: cp311..cp315. The
+    window moves at both ends: 3.10 dropped as 3.15 arrived.
 
     In: nothing; needs pypi.org, same as pip does. Out: sorted int[] of minors
     present for both packages, or $null with a printed warning when PyPI cannot

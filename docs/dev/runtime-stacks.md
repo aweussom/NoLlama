@@ -12,7 +12,10 @@ a given model.
   2026-09-23; Intel now publishes IRs built with 2026.4, and an older runtime
   does not refuse them cleanly — it segfaults on load. See `TODONT.md`).
 - Python: whatever minors OpenVINO ships cp3XX wheels for, which lags new
-  Pythons (3.10–3.14 as of 2026.4.1, checked 2026-11-25). `install.ps1` asks
+  Pythons, and drops old ones (3.10–3.14 as of 2026.4.1, checked 2026-11-25;
+  **3.11–3.15 as of 2026.5.0**, checked 2026-12-08. A fresh install on a
+  3.10-only machine is now refused with a winget hint, though 2026.4.1 would
+  still run there; an existing 3.10 venv keeps 2026.4.1). `install.ps1` asks
   PyPI for that range at install time rather than hardcoding it, and if the
   default python is outside it, tries `py -3.X` / `python3.X` by name
   (issue #62: a distro on 3.15 got only pip's "No matching distribution").
