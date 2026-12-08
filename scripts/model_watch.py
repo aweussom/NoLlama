@@ -3,8 +3,8 @@
 
 Polls the Hugging Face Hub for these orgs:
   - OpenVINO    : Intel's pre-exported, ready-to-run models (what NoLlama loads).
-  - Qwen        : upstream base models (early heads-up before Intel exports them),
-                  filtered to the families NoLlama actually wants (Coder / VL / Omni).
+  - Qwen        : upstream models (early heads-up before Intel exports them),
+                  every chat/vision/omni model — Qwen names no longer say "VL".
   - nvidia      : Nemotron family (3.5 Lightning is a wanted agent model — blocked
                   on optimum-intel nemotron_h support, PR #1789).
   - meta-models : Muse Glimmer family (30B multimodal agent model, Apache 2.0).
@@ -54,9 +54,13 @@ API = "https://huggingface.co/api/models"
 
 # OpenVINO org carries lots of non-LLM assets (diffusion, detection, etc.).
 # Keep only ids that look like a model family NoLlama serves.
+#
+# lfm|minicpm|bge added 2026-12-08: Intel's LFM3, LFM2.5-2.6B, MiniCPM5 and
+# bge-m3 exports were never reported, though LFM2.5 and bge-m3 are families
+# we ship. 46 repos newly matched; the snapshot was pre-seeded the same day.
 OPENVINO_RELEVANT = re.compile(
     r"(qwen|coder|-vl|vl-|whisper|gemma|phi|deepseek|mistral|llama|internvl|granite|smol"
-    r"|nemotron|glimmer)",
+    r"|nemotron|glimmer|lfm|minicpm|bge)",
     re.I,
 )
 # Quant/format re-uploads that aren't the thing we'd export ourselves.
@@ -64,14 +68,23 @@ UPSTREAM_SKIP = re.compile(r"(gguf|awq|gptq|mlx|fp8|fp4|-base|autoround|eagle|df
 
 # Things NoLlama can actually serve. Gated orgs (nvidia) brand everything
 # "nemotron" — rewards, embedders, OCR — so name alone is too broad there.
-SERVABLE_PIPELINES = {"text-generation", "image-text-to-text"}
+# any-to-any is the omni models' tag (Qwen3-Omni, LFM3-Omni).
+SERVABLE_PIPELINES = {"text-generation", "image-text-to-text", "any-to-any"}
 
 # org -> (want, skip, gate_pipeline) over the repo name. skip=None keeps
 # everything want hits; gate_pipeline=True additionally requires a
 # SERVABLE_PIPELINES pipeline_tag.
+#
+# Qwen was a name filter (coder|-vl|omni) until 2026-12-08. Qwen3.5 onwards
+# is natively multimodal with no "VL" in the name, so the filter missed
+# Qwen4-35B-A3B and would miss every future Qwen4 size; Intel's export was
+# the only reason it surfaced at all. Now: every Qwen repo, gated on task,
+# which keeps out Qwen-Image, TTS, ASR, reward models and embedders (115
+# repos newly matched; snapshot pre-seeded the same day).
 WATCHES = {
     "OpenVINO": (OPENVINO_RELEVANT, None, False),
-    "Qwen": (re.compile(r"(coder|-vl|vl-|omni)", re.I), UPSTREAM_SKIP, False),
+    "Qwen": (re.compile(r"."), re.compile(UPSTREAM_SKIP.pattern[:-1]
+                                          + r"|reranker|embedding|guard)", re.I), True),
     "nvidia": (re.compile(r"nemotron", re.I), UPSTREAM_SKIP, True),
     "meta-models": (re.compile(r"glimmer", re.I), UPSTREAM_SKIP, True),
 }
@@ -302,7 +315,7 @@ def emit_issue(new_ids, current, revision_notes):
             "don't trust the commit alone.\n\n" + "\n".join(revision_notes))
 
     body = "\n\n---\n\n".join(sections) + (
-        "\n\n_Watched orgs: OpenVINO (ready-to-run), Qwen (upstream Coder/VL/Omni), "
+        "\n\n_Watched orgs: OpenVINO (ready-to-run), Qwen (upstream, every chat/vision/omni model), "
         "nvidia (Nemotron), meta-models (Muse Glimmer). "
         "To add one, drop it into the matching block of `models.json`. "
         "Re-uploads are watched for every model in `models.json`, plus the "
