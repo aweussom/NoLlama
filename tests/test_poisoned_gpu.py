@@ -66,6 +66,20 @@ def test_explainer_names_restart_not_a_flag():
     assert "poisoned" in msg
 
 
+def test_pool_overflow_wording_of_current_runtimes_gets_our_flag():
+    # The text genai 2026.4.1 and 2026.5.0 raise when a prompt does not fit
+    # the KV pool (B60, 2026-12-08). It names genai's cache_size; the user's
+    # knob is --cache-size-gb, and before this only the older
+    # "unfinished GenerationStatus" wording got that hint.
+    real = ("Exception from src/cpp/src/utils.hpp:75:\nRequest 0 was dropped by the "
+            "scheduler because it did not fit in the available cache budget (out of "
+            "memory). Increase cache_size / num_kv_blocks, reduce the prompt or "
+            "generation length, or for hybrid (linear-attention) models raise "
+            "cache_interval_multiplier to lower per-token cache usage.\n")
+    assert "--cache-size-gb" in explain_genai_error(RuntimeError(real))
+    assert not _is_poisoned_context_error(RuntimeError(real))
+
+
 def test_seam_marks_slot_out_of_service():
     slot = _slot(PoisonPipe())
     frames = list(slot.stream_llm([{"role": "user", "content": "hi"}], None, "x", 0, time.perf_counter()))

@@ -275,6 +275,13 @@ model, the image tokens. For a stream, send
 runtime that reports no counts returns `-1` in every field rather than a
 made-up number. Before 2026-09-29, every reply returned `-1`.
 
+With prefix caching on (the default on GPU and CPU), `usage` also carries
+`prompt_tokens_details.cached_tokens`: how many prompt tokens came from the
+cache instead of being prefilled. That count is the runtime's own and needs
+OpenVINO GenAI 2026.5.0 or newer. On an older runtime, or on the NPU, the
+field is absent rather than `0`. The count is in whole KV blocks, so a full
+repeat shows slightly less than `prompt_tokens`: 4,544 of 4,558 in our test.
+
 #### Reasoning comes back as `reasoning_content`
 
 Thinking models' `<think>…</think>` spans are **not** in `content`. Streaming

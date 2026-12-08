@@ -1533,6 +1533,18 @@ def extract_usage(result, usage):
         return
     if n_in > 0:
         usage["prompt_tokens"], usage["completion_tokens"] = int(n_in), int(n_out)
+        # The reused prefix, when the runtime reports it [OBSERVED 2026-12-08,
+        # B60, genai 2026.5.0.0-3636, prefix caching on: Qwen2.5-VL-3B (VLM)
+        # 0 cold, then 4544 of 4558 on a repeat, block-aligned; SmolLM3-3B
+        # (LLM, ChatHistory) 0, then 3312 of 3314]. genai 2026.4.1 has no
+        # such method, and then the key stays absent rather than 0, because
+        # 0 would claim a cache miss nobody measured.
+        hit = getattr(pm, "get_num_prefix_cache_hit_tokens", None)
+        if hit is not None:
+            try:
+                usage["cached_tokens"] = int(hit())
+            except Exception:
+                pass
 
 
 def usage_block(usage):
@@ -1543,15 +1555,24 @@ def usage_block(usage):
     a zero-token prompt. Clients that do arithmetic on usage should see an
     obvious sentinel rather than a plausible lie.
 
+    `prompt_tokens_details.cached_tokens` is OpenAI's field for the reused
+    prompt prefix, and clients' meters read it there (nopilot, 2026-12-08:
+    showed "0 cached" against a working cache). It appears only when the
+    runtime reported a count (extract_usage), never as an invented 0.
+
     In: the dict extract_usage filled, possibly empty or
-    None. Out: {prompt_tokens, completion_tokens, total_tokens}; -1 in every
+    None. Out: {prompt_tokens, completion_tokens, total_tokens}, plus
+    prompt_tokens_details when a cache count exists; -1 in every count
     field unless both counts are present.
     """
     usage = usage or {}
     p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
     if p is None or c is None:
         return {"prompt_tokens": -1, "completion_tokens": -1, "total_tokens": -1}
-    return {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+    block = {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+    if usage.get("cached_tokens") is not None:
+        block["prompt_tokens_details"] = {"cached_tokens": usage["cached_tokens"]}
+    return block
 
 
 def ollama_counts(usage, chunks=None):
@@ -1613,9 +1634,14 @@ def explain_genai_error(e, slot=None):
     """Map opaque OpenVINO GenAI runtime errors to actionable messages.
     Pass the serving slot when available — some hints cite its config."""
     msg = str(e)
-    if "unfinished GenerationStatus" in msg:
+    if "unfinished GenerationStatus" in msg or "did not fit in the available cache budget" in msg:
         # Continuous-batching scheduler couldn't fit the sequence in the KV
         # pool (seen with 30B-class models + big agent prompts, issue #21).
+        # The second wording is what current runtimes raise instead:
+        # "Request 0 was dropped by the scheduler because it did not fit in
+        # the available cache budget" [OBSERVED 2026-12-08, B60, genai
+        # 2026.4.1.0-3408 and 2026.5.0.0-3636, an 8-block pool and a long
+        # prompt]. It names cache_size, a genai knob; ours is --cache-size-gb.
         pool = getattr(slot, "kv_pool_gb", 0) or PROMPT_CACHE_GB
         cur = f" (currently {pool} GB)" if pool else ""
         return (f"{msg} — likely the KV-cache pool is too small for this "
@@ -5476,8 +5502,9 @@ def chat_completions():
             text = slot.generate_vlm(text_prompt, images, gen, raw_prompt=raw_prompt,
                                      usage=usage)
         except Exception as e:
-            print(f"{datetime.now():%H:%M:%S} !! [{slot.device_name}] VLM error: {e}", flush=True)
-            return openai_error(f"Inference failed: {e}", "server_error", 500)
+            err = explain_genai_error(e, slot)  # same hints as the LLM path
+            print(f"{datetime.now():%H:%M:%S} !! [{slot.device_name}] VLM error: {err}", flush=True)
+            return openai_error(f"Inference failed: {err}", "server_error", 500)
 
         elapsed = time.perf_counter() - t0
         print(f"{datetime.now():%H:%M:%S} -> [{slot.device_name}] "

@@ -15,6 +15,7 @@
 %% Updated 2026-10-02: the Ollama ndjson streams carry the same counts (ollama_counts, T-034).
 %% Updated 2026-11-08: OptimumSlot.stream_tokens, its generate_llm and _AtemStreamFilter are gone (N-033).
 %% Updated 2026-12-08: _rebuild_vlm_pipe before the penalty-free retry (genai 2026.5.0 keeps a pipe that threw broken).
+%% Updated 2026-12-08: usage carries cached_tokens from perf_metrics (genai 2026.5.0+).
 %% covers: nollama.py:_rebuild_vlm_pipe,extract_usage,usage_block,_hit_token_cap,ollama_counts,_usage_frame,_apply_tuning,_tuning_for,_model_family,_apply_thinking_switch,_no_think_requested,_nothink_render_ok,render_nothink_prompt,preseeded_for,stream_tokens,stream_vlm_tokens,_reset_vlm_state,_vlm_penalty_guard,_is_placeholder_bounds_error,_note_poisoned,_is_poisoned_context_error,stream_llm,stream_vlm,_sse_stream,_ollama_stream_chat,_ollama_stream_generate,generate_llm,generate_vlm,cancel,explain_genai_error,_AtemPlainFilter,_ThinkSplitter,_split_think,_ToolCallGate,_prompt_preseeds_think,_pythonic_calls,_strip_tool_markup
 flowchart TB
   stream_tokens["DeviceSlot.stream_tokens<br/>SEAM between backend and protocol.<br/>Owns: worker thread, lock, binding the<br/>caller's per-request cancel token to<br/>slot._cancel INSIDE the lock, _stream_error.<br/>A token already set at lock time skips<br/>generate (client left while queued).<br/>Yields str chunk, or None after
@@ -88,7 +89,7 @@ flowchart TB
   worker -.->|"backend exception"| _stream_error["_stream_error set;<br/>explain_genai_error names the fix<br/>(KV pool too small, NPU compiler,<br/>AUTO_DETECT -> --npu-platform, and the<br/>per-allocation cap: a perfect-square<br/>'requested N bytes' is named as an S-squared<br/>attention mask, i.e. a prompt-length limit).<br/>Order matters: the specific matchers run<br/>before the broad 'Compilation failed' one,<br/>and the NPU hints are gated on the slot's<br/>device — see tests/test_npu_pin.py"]
 
   _sse_stream["_sse_stream (OpenAI SSE, shared body)<br/>None -> empty-content delta keepalive;<br/>first token stamps wall-clock TTFT;<br/>finish stop / length / cancelled / error, then<br/>the _usage_frame chunk if include_usage, [DONE]"]
-  extract_usage["extract_usage<br/>perf_metrics input/generated counts off the<br/>generate result into the REQUEST's usage dict,<br/>before the sentinel; usage_block renders it<br/>(-1 when the runtime reported nothing)"]
+  extract_usage["extract_usage<br/>perf_metrics input/generated counts, and the<br/>prefix-cache hit count where genai has it<br/>(2026.5.0+, prompt_tokens_details.cached_tokens), off the<br/>generate result into the REQUEST's usage dict,<br/>before the sentinel; usage_block renders it<br/>(-1 when the runtime reported nothing)"]
   worker --> extract_usage
   nonstream --> extract_usage
   extract_usage --> _sse_stream

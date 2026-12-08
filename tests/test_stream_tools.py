@@ -538,6 +538,36 @@ def test_usage_block_sentinel_and_total():
         "prompt_tokens": 90, "completion_tokens": 9, "total_tokens": 99}
 
 
+class _PMCached(_PM):
+    """genai 2026.5.0's PerfMetrics: also counts the reused prefix."""
+
+    def __init__(self, n_in, n_out, hit):
+        super().__init__(n_in, n_out)
+        self._hit = hit
+
+    def get_num_prefix_cache_hit_tokens(self):
+        return self._hit
+
+
+def test_cached_tokens_reported_where_clients_read_them():
+    u = {}
+    nollama.extract_usage(_Result(_PMCached(4558, 8, 4544)), u)
+    block = nollama.usage_block(u)
+    assert block["prompt_tokens_details"] == {"cached_tokens": 4544}, block
+    assert block["total_tokens"] == 4566
+    # A cold turn is a real 0, reported as such.
+    u = {}
+    nollama.extract_usage(_Result(_PMCached(4558, 8, 0)), u)
+    assert nollama.usage_block(u)["prompt_tokens_details"] == {"cached_tokens": 0}
+
+
+def test_no_cache_count_on_older_runtimes_means_no_field():
+    # 2026.4.1's PerfMetrics has no hit count: absent, not an invented 0.
+    u = {}
+    nollama.extract_usage(_Result(_PM(90, 9)), u)
+    assert "prompt_tokens_details" not in nollama.usage_block(u)
+
+
 def test_tool_stream_usage_chunk_only_when_asked():
     for tokens, finish in ((["Hello"], "stop"), ([CALL], "tool_calls")):
         slot = FakeSlot(tokens, counts=(120, 7))
