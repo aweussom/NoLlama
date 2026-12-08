@@ -129,10 +129,12 @@ on the same card (50-166 s), mostly reasoning: it always thinks, and
 `enable_thinking` does not reach it.
 
 Flagged `"agent": true` on 2026-12-08, with that limit in its registry notes.
-The flag does not yet put it in `install.ps1`'s coding menu, which reads
-LLMs only: `Get-AgentLocal` filters local models to `Type -eq "llm"`, and the
-download list is `$Registry.gpu_llm | Where agent`. Glimmer is a `gpu_vlm`
-entry, so it shows up under Vision and not under Coding agent.
+`install.ps1`'s coding menu used to read LLMs only, so the flag reached
+nobody. It now takes agent-flagged `gpu_vlm` entries too
+(`Get-AgentCoders`, `Get-AgentLocal`), but only when the device is the GPU
+and the card is discrete. On an iGPU or the CPU, Glimmer is still offered
+under Vision only. `tests/test_install_agent_menu.ps1` reads the real
+`models.json`.
 
 Unexplained, not blocking: OpenCode's stdout in some passing runs ends with
 tool markup as text (`<function=read>...</tool_call>`, no opening

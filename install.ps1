@@ -717,6 +717,25 @@ function Write-RaiseLimit {
     Write-Host "  More in README.md, 'Raising the iGPU memory budget'." -ForegroundColor DarkGray
 }
 
+# The verified agent models to offer for this device: the LLMs everywhere, and
+# the VLMs flagged agent only on a discrete GPU.
+#
+# Why the VLM gate: Muse Glimmer 30B is a gpu_vlm entry that drives OpenCode,
+# 4/4 on the agent probe on an Arc Pro B60, but at 161-598 s a task because it
+# always reasons [OBSERVED 2026-12-08]. At ~2.5 tok/s on a 140V iGPU the same
+# task would take over an hour, and a CPU is slower still, so offering it there
+# would be a trap with a "verified" label on it. Before this the coding menu
+# read gpu_llm only, so the flag reached nobody.
+#
+# In: "GPU" or "CPU"; reads $Registry and $script:IsDiscreteGPU. Out: registry
+# entries, LLMs first.
+function Get-AgentCoders {
+    param([string]$Device)
+    $llm = @($Registry.gpu_llm | Where-Object { $_.agent })
+    if ($Device -ne "GPU" -or -not $script:IsDiscreteGPU) { return $llm }
+    return $llm + @($Registry.gpu_vlm | Where-Object { $_.PSObject.Properties['agent'] -and $_.agent })
+}
+
 # Whether at least one verified agent model fits the detected memory budget.
 function Test-AgentFits {
     param([object[]]$Coders)
@@ -1304,10 +1323,23 @@ function Test-Withdrawn {
     $reg = Find-RegistryEntry $Name
     return [bool]($null -ne $reg -and $reg.PSObject.Properties['withdrawn'] -and $reg.withdrawn)
 }
-# The coding-agent menu: LLMs only (an embedder is not a coding agent), ranked
-# by what has actually been measured.
-function Get-AgentLocal { param([string]$Exclude = "")
-    Sort-AgentLocal @($LocalModels | Where-Object { $_.Type -eq "llm" -and $_.Name -ne $Exclude })
+# The coding-agent menu's local models, ranked by what has actually been
+# measured. LLMs always (an embedder is not a coding agent); a VLM only when
+# its registry entry is flagged agent and Get-AgentCoders would offer it here,
+# i.e. on a discrete GPU. An untested local VLM stays out: vision folders are
+# not agent candidates by default, and listing them would bury the one that is.
+#
+# In: device ("GPU"/"CPU"), optional folder name to exclude. Out: see
+# Sort-AgentLocal.
+function Get-AgentLocal { param([string]$Device = "CPU", [string]$Exclude = "")
+    $vlmOk = $Device -eq "GPU" -and $script:IsDiscreteGPU
+    Sort-AgentLocal @($LocalModels | Where-Object {
+        $_.Name -ne $Exclude -and (
+            $_.Type -eq "llm" -or
+            ($vlmOk -and $_.Type -eq "vlm" -and $(
+                $reg = Find-RegistryEntry $_.Name
+                $null -ne $reg -and $reg.PSObject.Properties['agent'] -and $reg.agent)))
+    })
 }
 
 # Ask for speech-to-text and install it; returns the start.ps1 args, or @().
@@ -1413,7 +1445,6 @@ while ($null -eq $useKey) {
     else { Write-Host "Enter 1-$($cases.Count)" -ForegroundColor Red }
 }
 
-$coders = @($Registry.gpu_llm | Where-Object { $_.agent })   # OpenCode/Copilot-ready
 $isAgent = $false
 $OpenCodeArgs = $null   # set by the agent cases; consumed after start.ps1 is written
 
@@ -1446,7 +1477,8 @@ switch ($useKey) {
     "agent" {
         $dev = Select-Device -Purpose "the coding agent" -Choices $agentDevices `
             -Note "GPU is usually faster; CPU often wins on strong desktops / weak iGPUs."
-        $loc = Get-AgentLocal
+        $coders = Get-AgentCoders $dev   # OpenCode/Copilot-ready, for this device
+        $loc = Get-AgentLocal -Device $dev
         Write-NoAgentFits $coders
         $sel = Show-ModelMenu -Title "Coding agent model ($dev) - OpenCode / Copilot ready" -RegistryModels (Get-AgentRegistry $coders) -LocalModels $loc
         if ($sel) {

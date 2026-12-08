@@ -18,6 +18,17 @@ re-checked since.
   SpeechT5? Norwegian voices? Which devices, NPU included?
 - **Better speech-to-text** than Whisper medium: large-v3 / turbo exports,
   and anything genai supports besides Whisper.
+  - **Cohere Transcribe 2** (2026-12-04, Apache 2.0), 2B and a 450M Nano
+    pitched for edge. 4.97% average WER on the Open ASR Leaderboard, the best
+    open model there (Cohere's claim, as reported by AlphaSignal 2026-12-07).
+    `model_type` is `cohere_asr_v2`: FastConformer encoder plus a Transformer
+    decoder, not Whisper, so `WhisperPipeline` cannot load it
+    [INFERRED from config.json; check whether genai's ASR list has grown].
+    No OpenVINO export on the Hub; community ONNX exports exist
+    (`whisperian/cohere-transcribe-2.0-nano-onnx`). Serving one would mean a
+    decode loop of our own, which is the second-backend question `TODONT.md`
+    already answers. **No Norwegian**: its 14 languages (from the chat
+    template) are ar de el en es fr it ja ko nl pl pt vi zh.
 - **Audio-in chat models** (audio tokens into an LLM/VLM): does any run under
   genai or optimum-intel yet?
 
