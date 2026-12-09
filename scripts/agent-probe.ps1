@@ -40,6 +40,14 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# The coder context the installer writes, read from New-OpenCodeConfig's own
+# default rather than copied here: a copy is how this probe ran at 32000 for
+# weeks while users got 60000 (see Write-OpenCodeConfig).
+$ocCfg = Join-Path $PSScriptRoot "New-OpenCodeConfig.ps1"
+$m = Select-String -Path $ocCfg -Pattern '\[int\]\s*\$CoderContext\s*=\s*(\d+)' | Select-Object -First 1
+if (-not $m) { throw "agent-probe: no `$CoderContext default found in $ocCfg" }
+$script:ProductContext = [int]$m.Matches[0].Groups[1].Value
+
 function Write-LfFile {
     # Write text with LF line endings only, UTF-8 without a BOM.
     #
@@ -139,7 +147,13 @@ function Write-OpenCodeConfig {
             # and would truncate a model writing a whole file -- it never bound
             # on this fixture (turns run 200-1000 tokens), but a probe that
             # differs from the product measures the wrong thing.
-            models  = @{ $ModelId = @{ limit = @{ context = 32000; output = 16384 } } }
+            # Context was 32000 here while the product shipped 60000. OpenCode
+            # compacts at context - output = 15,616, and its own prompt plus
+            # tools is ~14.8k, so every Glimmer feature run compacted once or
+            # twice and passed or timed out on a few hundred tokens [OBSERVED
+            # 2026-12-09, B60, OpenCode 1.18.30 token counts in opencode.db].
+            # Read from New-OpenCodeConfig's default, so the two cannot drift.
+            models  = @{ $ModelId = @{ limit = @{ context = $script:ProductContext; output = 16384 } } }
         } }
         model     = "probe/$ModelId"
     }
@@ -282,7 +296,12 @@ function Invoke-Task {
     Wait-Process -Id $proc.Id -Timeout $TimeoutSec -ErrorAction SilentlyContinue
     $timedOut = $false
     if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
-        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        # The whole tree, not the PID: through the npm shim the PID is pwsh
+        # or cmd.exe, and Stop-Process on it left opencode.exe running. It
+        # kept working past the verdict, held .probe-stdin open, and the next
+        # probe died on "file in use" before its first task [OBSERVED
+        # 2026-12-09, B60]. taskkill is an exe, so ConstrainedLanguage allows it.
+        taskkill /T /F /PID $proc.Id 2>&1 | Out-Null
         $timedOut = $true
     }
     $elapsed = (Get-Date) - $started

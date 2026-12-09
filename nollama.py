@@ -339,8 +339,56 @@ def _strip_history_think(role, text):
     return text
 
 
+def _history_reasoning(msg):
+    """The thinking a client sent back on an earlier assistant turn, or None.
+
+    Why: a model that thinks between tool calls does much better when it is
+    handed its own earlier thinking with the history [OBSERVED 2026-12-08 by
+    nopilot's bench, through Ollama: GLM 5.3 Flash 5/7 -> 7/7 bug tasks in a
+    third of the steps, DeepSeek V4.1 Flash 0/6 -> 4/6]. Clients send it back
+    in the field the endpoint gave it out in, `reasoning_content` for us;
+    Ollama and OpenRouter use `reasoning`, so both are read. The text goes to
+    the model's own template as `reasoning_content`, never back into content
+    as `<think>`. Each template knows its model's native form and which turns
+    keep it: Glimmer keeps every earlier turn on its `to=self` channel, Qwen3
+    only the turns since the last user message, and Qwen3-Coder none
+    [OBSERVED 2026-12-08, genai 2026.5.0 Tokenizer.apply_chat_template].
+
+    In: one OpenAI message dict. Out: a non-empty string for an assistant
+    message that carries one, else None. Not a string (e.g. a structured
+    reasoning object) counts as absent.
+    """
+    if msg.get("role") != "assistant":
+        return None
+    for key in ("reasoning_content", "reasoning"):
+        val = msg.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
+
+
+def _raw_entry(role, content, reasoning):
+    """One raw_messages entry: role and content, plus reasoning_content when there is some.
+
+    Why one builder: parse_messages has two append sites and the tool path a
+    third, and a field added at one and forgotten at another is how history
+    silently loses it. In: role, content text, reasoning (str or None).
+    Out: a dict for ChatHistory or a template render.
+    """
+    entry = {"role": role, "content": content}
+    if reasoning:
+        entry["reasoning_content"] = reasoning
+    return entry
+
+
 def parse_messages(messages, max_dim):
-    """Parse OpenAI messages. Returns (text_prompt, images, raw_messages)."""
+    """Parse OpenAI messages. Returns (text_prompt, images, raw_messages).
+
+    text_prompt is the flattened text the VLM pipeline gets when nothing
+    renders the roles. It never includes earlier thinking. raw_messages keeps
+    the roles, and an earlier assistant turn's thinking as reasoning_content
+    (_history_reasoning), for the paths that render a chat template.
+    """
     text_parts = []
     images = []
     raw_messages = []
@@ -356,7 +404,7 @@ def parse_messages(messages, max_dim):
         if isinstance(content, str):
             content = _strip_history_think(role, content)
             text_parts.append(content)
-            raw_messages.append({"role": role, "content": content})
+            raw_messages.append(_raw_entry(role, content, _history_reasoning(msg)))
             continue
 
         msg_text = []
@@ -377,7 +425,7 @@ def parse_messages(messages, max_dim):
 
         joined = _strip_history_think(role, " ".join(msg_text))
         text_parts.append(joined)
-        raw_messages.append({"role": role, "content": joined})
+        raw_messages.append(_raw_entry(role, joined, _history_reasoning(msg)))
 
     return "\n".join(text_parts), images, raw_messages
 
@@ -2037,7 +2085,8 @@ def prepare_messages_for_tools(messages, tools):
         if role == "assistant" and msg.get("tool_calls"):
             rendered = _tool_calls_to_text(msg["tool_calls"])
             base = content if isinstance(content, str) and content else ""
-            out.append({"role": "assistant", "content": (base + "\n" + rendered).strip()})
+            out.append(_raw_entry("assistant", (base + "\n" + rendered).strip(),
+                                  _history_reasoning(msg)))
             continue
 
         if role == "tool":
@@ -2049,7 +2098,11 @@ def prepare_messages_for_tools(messages, tools):
             continue
 
         # plain user/assistant (content may be None on a tool-call-only turn)
-        out.append({"role": role, "content": content if content is not None else ""})
+        entry = {"role": role, "content": content if content is not None else ""}
+        reasoning = _history_reasoning(msg)
+        if reasoning:
+            entry["reasoning_content"] = reasoning  # parse_messages reads it again
+        out.append(entry)
 
     if tool_prompt and not injected:
         out.insert(0, {"role": "system", "content": tool_prompt})
@@ -2135,7 +2188,8 @@ def render_native_tool_prompt(model_dir, messages, tools):
     In: the model dir, the request's OpenAI messages and tools. Content
     parts are flattened to text, tool_call arguments decoded from their JSON
     string to a mapping (templates `tojson` a mapping but pass a string
-    through verbatim, which double-encodes), and the web UI's no-think
+    through verbatim, which double-encodes), earlier thinking normalised to
+    `reasoning_content` (_history_reasoning), and the web UI's no-think
     marker becomes enable_thinking=False. Out: the full prompt string, to be
     generated with apply_chat_template off; None if the model has no usable
     template or the render raised — logged, never fatal.
@@ -2165,6 +2219,16 @@ def render_native_tool_prompt(model_dir, messages, tools):
                         pass
                 calls.append({**tc, "function": fn})
             m["tool_calls"] = calls
+        # Earlier thinking under the name templates read (Ollama's `reasoning`
+        # included); content's own leading <think> is ours and goes, as in
+        # parse_messages. See _history_reasoning.
+        reasoning = _history_reasoning(msg)
+        m.pop("reasoning", None)
+        m.pop("reasoning_content", None)
+        if reasoning:
+            m["reasoning_content"] = reasoning
+        if isinstance(m["content"], str):
+            m["content"] = _strip_history_think(m.get("role", ""), m["content"])
         msgs.append(m)
     try:
         return template.render(messages=msgs, tools=tools, add_generation_prompt=True,
@@ -2855,18 +2919,64 @@ class DeviceSlot:
                   f"failed ({e}); falling back to the pipeline's template", flush=True)
             return None
 
+    def render_roles_prompt(self, raw_messages):
+        """The chat template rendered over the real roles, earlier thinking included, or None.
+
+        Why: a VLM slot otherwise gets the whole history flattened into one
+        user message (parse_messages' text_prompt), so an earlier assistant
+        turn has no message for its thinking to attach to and the template
+        never sees it. Rendering the roles lets the template put that
+        thinking in the model's native form: for Muse Glimmer the
+        `assistant to=self` channel on every earlier turn [OBSERVED
+        2026-12-08, genai 2026.5.0 Tokenizer.apply_chat_template].
+        Only called when the history carries thinking, so a client that does
+        not send it back (OpenCode) keeps the flattened prompt that Glimmer's
+        4/4 agent probe ran on.
+
+        Used only when the template actually keeps some of that thinking.
+        Templates differ, and on nopilot's probe history (thinking before the
+        last user message) only Glimmer's kept it. Qwen3.5, Qwen3-VL,
+        Qwen2.5-VL and gemma-4-26B rendered but dropped it, the Qwen3
+        convention. gemma-4-E4B's and Qwen3.8's templates do not render
+        through genai's minja at all [OBSERVED 2026-12-08, genai 2026.5.0,
+        B60 box]. Switching those models to a role-rendered prompt would change
+        its shape for nothing, so they keep the flattened one.
+
+        In: raw_messages with their reasoning_content (and image tags in the
+        text, which pass through as in render_nothink_prompt). Out: the
+        rendered prompt, for raw_prompt="roles"; None when the render fails
+        (said once per load) or keeps none of the thinking, and the caller
+        keeps the flattened prompt.
+        """
+        try:
+            out = str(self.pipe.get_tokenizer().apply_chat_template(raw_messages, True))
+        except Exception as e:
+            if not getattr(self, "_roles_render_noted", False):
+                self._roles_render_noted = True
+                first = str(e).strip().splitlines()[0] if str(e).strip() else repr(e)
+                print(f"{datetime.now():%H:%M:%S} -- [{self.device_name}] this model's chat "
+                      f"template does not render here ({first[:120]}); earlier thinking "
+                      f"sent back is not passed to it", flush=True)
+            return None
+        kept = any(m["reasoning_content"].strip()[:60] in out
+                   for m in raw_messages if m.get("reasoning_content"))
+        return out if kept else None
+
     def preseeded_for(self, raw_prompt):
         """Whether THIS turn's prompt ends inside an open <think> block.
 
         Why: `think_preseeded` describes the template's default. A prompt
-        pre-rendered by render_nothink_prompt ends in a CLOSED block instead,
-        and a splitter told to start inside a block would wait for a </think>
-        that never comes and file the whole answer under reasoning_content.
+        pre-rendered by render_nothink_prompt (raw_prompt True) ends in a
+        CLOSED block instead, and a splitter told to start inside a block
+        would wait for a </think> that never comes and file the whole answer
+        under reasoning_content. A prompt from render_roles_prompt
+        (raw_prompt "roles") is the template's default render, so it ends the
+        way the template does.
 
-        In: whether this turn's prompt was pre-rendered. Out: bool for
+        In: False, True (no-think render) or "roles". Out: bool for
         _ThinkSplitter / _split_think. Unchanged for LLM slots.
         """
-        return self.think_preseeded and not raw_prompt
+        return self.think_preseeded and raw_prompt is not True
 
     def _vlm_generate_once(self, text_prompt, images, gen):
         """One VLMPipeline.generate call, images optional.
@@ -3092,7 +3202,7 @@ class DeviceSlot:
         else:
             history = ovg.ChatHistory()
             for msg in raw_messages:
-                history.append({"role": msg["role"], "content": msg["content"]})
+                history.append(_raw_entry(msg["role"], msg["content"], msg.get("reasoning_content")))
             _apply_thinking_switch(history, raw_messages)
         _apply_tuning(gen, self)
         with self.lock:
@@ -3199,7 +3309,7 @@ class DeviceSlot:
         else:
             history = ovg.ChatHistory()
             for msg in raw_messages:
-                history.append({"role": msg["role"], "content": msg["content"]})
+                history.append(_raw_entry(msg["role"], msg["content"], msg.get("reasoning_content")))
             _apply_thinking_switch(history, raw_messages)
         _apply_tuning(gen, self)
 
@@ -5474,11 +5584,18 @@ def chat_completions():
         # The LLM path reads the no-think marker off raw_messages inside its
         # seam; the VLM seam gets a prompt string, so the switch is applied
         # here by rendering that string ourselves (render_nothink_prompt).
+        # Earlier thinking the client sent back needs the roles rendered too,
+        # or it has nowhere to go (render_roles_prompt). The no-think render
+        # already renders the roles, so it carries the thinking as well.
         raw_prompt = False
         if _no_think_requested(raw_messages):
             rendered = slot.render_nothink_prompt(raw_messages, images)
             if rendered is not None:
                 text_prompt, raw_prompt = rendered, True
+        elif any(m.get("reasoning_content") for m in raw_messages):
+            rendered = slot.render_roles_prompt(raw_messages)
+            if rendered is not None:
+                text_prompt, raw_prompt = rendered, "roles"
         # Tool turns are buffered like the LLM path's (structured tool_calls
         # need the whole generation); images alongside tools are allowed — a
         # screenshot plus tool specs is a legitimate agent turn.

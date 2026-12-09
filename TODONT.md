@@ -2112,3 +2112,31 @@ similarity number its reviewer asked the contributor for.
 give it its own venv, and generate the reference on a box with RAM to
 spare: the PyTorch reference for a 16k prompt needed the prefill fed in
 1024-token pieces on CPU (T-056).
+
+## Earlier thinking sent back as `<think>` in content (2026-12-09)
+
+**Tried / considered:** two ways of handing a model its earlier thinking.
+One is to keep a client's leading `<think>…</think>` in assistant history
+content. The other is to have the server put `reasoning_content` back into
+content as `<think>`, the shape our own `--think-in-content` replies used.
+
+**Verdict:** no. The text goes to the model's own chat template as
+`reasoning_content` (`_history_reasoning`), and `_strip_history_think` keeps
+stripping a leading think block from content.
+
+**Why not:** Glimmer read a `<think>` block in an assistant turn as
+transcript and called a clean follow-up "garbled nonsense" [OBSERVED
+2026-08-13]. Its native form for earlier thinking is a separate
+`assistant to=self` message, which only its template knows how to write.
+The templates also differ on which turns keep it. Glimmer keeps every
+turn. Qwen3 and Qwen3.5 keep only the turns after the last user message.
+Qwen3-Coder keeps none [OBSERVED 2026-12-08, genai 2026.5.0
+`Tokenizer.apply_chat_template`]. Content-as-`<think>` would force one
+policy and one syntax on all of them.
+
+**Also not:** rendering the roles for a VLM slot on every turn. It is done
+only when the history carries thinking the template keeps
+(`render_roles_prompt`). Qwen3-VL Instruct's template has no such field.
+Qwen3.8's and gemma-4-E4B's do not render in genai's minja at all
+[OBSERVED 2026-12-09, B60]. For those models a roles render would change
+the prompt shape and carry no thinking.

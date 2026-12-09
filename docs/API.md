@@ -301,6 +301,27 @@ token by token, then the parsed `tool_calls` delta and
 get the pre-2026-08-30 shape (tags inside `content`) for a client that
 depends on it. The Ollama API (`/api/chat`) is unaffected either way.
 
+#### Sending earlier thinking back
+
+Send an earlier assistant turn back with its thinking in `reasoning_content`,
+as you got it. Ollama's and OpenRouter's name, `reasoning`, is read too.
+NoLlama hands it to the model's own chat template, which puts it in the
+model's native form and decides which turns keep it:
+
+| model | thinking kept from |
+|---|---|
+| Muse Glimmer | every earlier turn, on its `to=self` channel |
+| Qwen3, Qwen3.5 | the turns since the last user message, i.e. inside the current tool chain |
+| models that do not think (Qwen3-Coder, Qwen3-VL Instruct) | none |
+
+Do not put it back into `content` as `<think>…</think>`. A leading think block
+in assistant content is stripped, because Glimmer reads one there as a
+garbled transcript. On a vision model the roles are rendered through the
+template only when the history carries thinking the template keeps.
+Otherwise the prompt is the same as before. A template that genai cannot
+render (Qwen3.8, gemma-4-E4B) gets no earlier thinking; the server says so
+once in its log.
+
 #### Turning thinking off
 
 There is no `enable_thinking` field in the OpenAI request shape, so NoLlama

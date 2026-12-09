@@ -16,6 +16,7 @@
 %% Updated 2026-11-08: OptimumSlot.stream_tokens, its generate_llm and _AtemStreamFilter are gone (N-033).
 %% Updated 2026-12-08: _rebuild_vlm_pipe before the penalty-free retry (genai 2026.5.0 keeps a pipe that threw broken).
 %% Updated 2026-12-08: usage carries cached_tokens from perf_metrics (genai 2026.5.0+).
+%% Updated 2026-12-09: preseeded_for takes raw_prompt='roles'; the LLM seams carry reasoning_content into ChatHistory.
 %% covers: nollama.py:_rebuild_vlm_pipe,extract_usage,usage_block,_hit_token_cap,ollama_counts,_usage_frame,_apply_tuning,_tuning_for,_model_family,_apply_thinking_switch,_no_think_requested,_nothink_render_ok,render_nothink_prompt,preseeded_for,stream_tokens,stream_vlm_tokens,_reset_vlm_state,_vlm_penalty_guard,_is_placeholder_bounds_error,_note_poisoned,_is_poisoned_context_error,stream_llm,stream_vlm,_sse_stream,_ollama_stream_chat,_ollama_stream_generate,generate_llm,generate_vlm,cancel,explain_genai_error,_AtemPlainFilter,_ThinkSplitter,_split_think,_ToolCallGate,_prompt_preseeds_think,_pythonic_calls,_strip_tool_markup
 flowchart TB
   stream_tokens["DeviceSlot.stream_tokens<br/>SEAM between backend and protocol.<br/>Owns: worker thread, lock, binding the<br/>caller's per-request cancel token to<br/>slot._cancel INSIDE the lock, _stream_error.<br/>A token already set at lock time skips<br/>generate (client left while queued).<br/>Yields str chunk, or None after
@@ -30,7 +31,7 @@ flowchart TB
   apply_tuning["_apply_tuning<br/>clamp to the FAMILY's measured limits<br/>(model-tuning.json, keyed on config.json<br/>model_type). Only ever LOWERS."]
   apply_tuning --> worker
   stream_vlm_tokens --> vlm_think_switch
-  vlm_think_switch["render_nothink_prompt (handler, text and image turns)<br/>Tokenizer.apply_chat_template(raw_messages,<br/>extra_context enable_thinking=false), passed<br/>as raw_prompt=True so the seam sets<br/>gen.apply_chat_template=False. Armed at load<br/>by _nothink_render_ok only if a dummy render<br/>ends in a CLOSED block. preseeded_for() tells<br/>the splitter which tail this turn has.<br/>generate_vlm takes the same path"]
+  vlm_think_switch["render_nothink_prompt (handler, text and image turns)<br/>Tokenizer.apply_chat_template(raw_messages,<br/>extra_context enable_thinking=false), passed<br/>as raw_prompt=True so the seam sets<br/>gen.apply_chat_template=False. Armed at load<br/>by _nothink_render_ok only if a dummy render<br/>ends in a CLOSED block. preseeded_for() tells<br/>the splitter which tail this turn has:<br/>True = closed block; 'roles' (render_roles_prompt,<br/>history with thinking) = the template's own tail.<br/>generate_vlm takes the same path"]
   vlm_think_switch --> worker
 
   penalty_guard["_vlm_penalty_guard (image turns only)<br/>Some VLM exports put image placeholders<br/>outside 0..vocab_size. genai's repetition<br/>-penalty transformer walks the PROMPT ids<br/>and asserts on them, so every image turn died<br/>while text turns worked. First failure sets a<br/>per-slot flag, warns once, and retries with<br/>repetition_penalty = 1.0; later image turns<br/>skip the penalty up front. Text turns keep it"]

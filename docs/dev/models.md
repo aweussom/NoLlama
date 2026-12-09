@@ -122,6 +122,30 @@ their OpenCode was killed, and their server swapped, mid-task by us.]
 | + channel-header fix | 1/2 | 2/2 | the one FAIL: `</tool_call>` before `</function>` at the fix task's first `bash`, byte-identical in two runs, so the call was dropped and the turn ended |
 | + mis-nested-close recovery | **2/2** | **2/2** | fix 161-175 s, feature 498-598 s. The feature task crossed OpenCode's 32k context and was compacted mid-task, and still passed |
 
+**Re-run 2026-12-09: 5 of 8 tasks, and the probe had been measuring the
+wrong context.** [OBSERVED 2026-12-09, same card and driver, OpenVINO/genai
+2026.5.0, OpenCode 1.18.30.] `agent-probe.ps1` gave OpenCode `context 32000`.
+The installer has always written 60000 (`New-OpenCodeConfig.ps1`).
+OpenCode compacts at context minus output, 15,616 tokens, and its own
+prompt plus tools is ~14.8k. So the table above ran right at that edge, and
+the night's first runs compacted twice in a two-file task and timed out.
+The probe now reads the installer's value. Four runs at 60000, alternating
+the earlier thinking passed to Glimmer (`render_roles_prompt`) and stripped
+by a proxy:
+
+| arm | fix | feature |
+|---|---|---|
+| thinking passed | 2/2 (132-137 s) | 1/2 (FAIL 67 s, PASS 313 s) |
+| thinking stripped | 2/2 (373-824 s) | 0/2 (TIMEOUT, TIMEOUT) |
+
+No compactions at 60000. Every failure, in both arms, is one malformed call:
+`<function=read><parameter=…>…</parameter></tool_call></tool_call>`. It has
+no opening `<tool_call>` and no `</function>`. `parse_tool_calls` misses it,
+so the call stays as text, and OpenCode either ends the turn ("changed
+nothing") or the model loops. That defect is ours and is next. Until it is
+fixed, the flag rests on the 2026-12-08 sweep above, on a release we no
+longer run.
+
 A clean sweep, so it qualifies for `"agent": true` — on a 24 GB discrete GPU.
 On the 140V it decodes ~2.5 tok/s, which makes a 500-second B60 task an
 hour-plus one; not probed there. Its tasks run 3-4x longer than Qwen3-14B's
