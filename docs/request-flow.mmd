@@ -30,7 +30,7 @@ flowchart TB
   stream_vlm["stream_vlm<br/>SSE tokens (VLM)"]
   _sse_tool_stream["_sse_tool_stream<br/>token-streamed: reasoning_content live,<br/>content live until _ToolCallGate sees an<br/>opener; the held text goes to parse_tool_calls.<br/>Nothing held and the turn ended inside an<br/>unclosed think: that block is parsed instead,<br/>or sent as the answer if it holds no call.<br/>Usage chunk after the finish when asked"]
   generate_blocking["generate_llm / generate_vlm<br/>blocking JSON reply via _assistant_message<br/>(think span -> reasoning_content;<br/>finish length when _hit_token_cap, except<br/>that parsed tool_calls still win — T-048)"]
-  parse_tool_calls["parse_tool_calls<br/>Qwen3 XML, Hermes, ATEM, bare function=,<br/>Mistral, Llama, DeepSeek, bare-JSON fallback"]
+  parse_tool_calls["parse_tool_calls<br/>Qwen3 XML (incl. mis-nested close and<br/>a declared tool as a bare tag), Hermes, ATEM,<br/>bare function=, Mistral, Llama, DeepSeek,<br/>bare-JSON fallback"]
 
   openai_client --> chat_completions
   ollama_client --> ollama_chat

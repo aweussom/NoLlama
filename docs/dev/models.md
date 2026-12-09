@@ -138,13 +138,37 @@ by a proxy:
 | thinking passed | 2/2 (132-137 s) | 1/2 (FAIL 67 s, PASS 313 s) |
 | thinking stripped | 2/2 (373-824 s) | 0/2 (TIMEOUT, TIMEOUT) |
 
-No compactions at 60000. Every failure, in both arms, is one malformed call:
-`<function=read><parameter=…>…</parameter></tool_call></tool_call>`. It has
-no opening `<tool_call>` and no `</function>`. `parse_tool_calls` misses it,
-so the call stays as text, and OpenCode either ends the turn ("changed
-nothing") or the model loops. That defect is ours and is next. Until it is
-fixed, the flag rests on the 2026-12-08 sweep above, on a release we no
-longer run.
+No compactions at 60000. Every failure, in both arms, was an unparsed call.
+
+**Mapped, and fixed: 8/8.** [OBSERVED 2026-12-09, same setup, server under
+`--debug`, `scripts/tool-call-shapes.py` over the raw tool turns.] Four
+probe runs gave 71 tool turns. 64 parsed and 3 were final answers. Each
+of the 4 misses was enough to fail its task. The requests behind them were
+replayed in bare genai, greedy:
+
+- **Plain `VLMPipeline`, `generate()`:** well-formed calls in every case, at
+  repetition_penalty 1.05 and at 1.0. So our default penalty is not the
+  cause; the Phi-3.5 suspicion was checked and cleared.
+- **The server's backend (CB + prefix cache), streamed:** byte-identical to
+  the server, and already malformed in the raw chunks before our filter.
+  The two backends choose differently under greedy decoding. Both shapes
+  are Glimmer's to make.
+
+What Glimmer writes on the CB backend, and what lost it:
+
+| Glimmer writes | Lost because |
+|---|---|
+| `assistant to=read<parameter=filePath>…</function></tool_call>` | the name is only in the channel header, and `_AtemPlainFilter` dropped the header |
+| `assistant to=read>\n<function=read>…</function></tool_call>` | the stray `>` hid the header, so the call stayed in `<think>`; also no `<tool_call>` opener |
+| `<tool_call>\n<bash>\n<parameter=command>…` | the tool named as a bare tag |
+
+The filter now turns a header into the missing `<tool_call>` /
+`<function=NAME>` when the call has no other (`_header_call`), and accepts
+`>` after the name. `parse_tool_calls` takes a bare tag of a declared tool.
+`tests/test_glimmer_call_shapes.py` replays the real chunk stream from
+`tests/fixtures/`. After the fix, four probe runs: **8/8 tasks**, fix
+97-177 s, feature 302-355 s. 122 tool turns: all 114 with call markup
+parsed, including one bare `<bash>`, and 8 final answers.
 
 A clean sweep, so it qualifies for `"agent": true` — on a 24 GB discrete GPU.
 On the 140V it decodes ~2.5 tok/s, which makes a 500-second B60 task an

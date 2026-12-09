@@ -1801,6 +1801,12 @@ _FUNCTION_RE = re.compile(r"<function=([^>\s]+)\s*>(.*?)</function>", re.DOTALL)
 # A <function=NAME> whose </function> never came before the block's
 # </tool_call> — only ever tried inside an already-delimited <tool_call> block.
 _FUNCTION_OPEN_RE = re.compile(r"<function=([^>\s]+)\s*>(.*)", re.DOTALL)
+# A block that opens with the tool's name as its own tag ('<bash>' where
+# '<function=bash>' belongs). Muse Glimmer wrote one at an agent-probe step
+# [OBSERVED 2026-12-09, B60, --debug raw dump]. Group 2 runs to the block's
+# end, so a '</bash>', a '</function>' or no close at all parse the same.
+# parse_tool_calls takes it only for a declared tool.
+_BARE_TOOL_TAG_RE = re.compile(r"<([A-Za-z_][\w.\-]*)>\s*(.*)", re.DOTALL)
 _ORPHAN_CLOSE_RE = re.compile(r"</(?:function|tool_call)>\s*")
 _PARAM_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL)
 # Muse Glimmer ATEM protocol (see the model's chat_template.jinja)
@@ -2249,12 +2255,15 @@ def parse_tool_calls(text, tools):
     <|python_tag|>, DeepSeek's <｜tool▁calls▁begin｜> blocks, and a bare JSON
     fallback.
 
-    Why the one recovery: a Qwen-XML call whose </tool_call> comes before its
+    Why the recoveries: a Qwen-XML call whose </tool_call> comes before its
     </function> is still taken, with the orphaned closing tags dropped from
     content. Muse Glimmer emits exactly that, deterministically, at one step
     of the agent probe's fix task, and the lost call ended the turn
-    [OBSERVED 2026-12-08, B60, byte-identical in two runs]. Only inside a
-    <tool_call> block, so prose mentioning <function=...> is never a call.
+    [OBSERVED 2026-12-08, B60, byte-identical in two runs]. A block that
+    names a declared tool as a bare tag ('<tool_call><bash><parameter=...')
+    is taken as that tool's call (_BARE_TOOL_TAG_RE). Both work only
+    inside a <tool_call> block, so prose mentioning <function=...> is never
+    a call.
 
     In: generated text (think spans already split off) and the request's
     tools. Out: (content, calls); content loses the call markup and, when a
@@ -2281,6 +2290,12 @@ def parse_tool_calls(text, tools):
             # already delimited, so an unclosed <function=...> in it is a
             # slipped tag, not prose.
             m = _FUNCTION_RE.search(block) or _FUNCTION_OPEN_RE.match(block)
+            if not m:
+                # The tool's name as a tag of its own ('<bash>' for
+                # '<function=bash>'), only for a tool the request declared.
+                bare = _BARE_TOOL_TAG_RE.match(block)
+                if bare and bare.group(1) in known:
+                    m = bare
             if m:
                 name = m.group(1).strip()
                 args = {}
@@ -3607,7 +3622,9 @@ class _AtemPlainFilter:
     parse_tool_calls. A tool turn switches to a to=<name> channel instead of
     to=user, and that header — 'assistant to=<name>' glued straight onto the
     call's opening '<' — closes the think block and is dropped, before the
-    first call and between calls alike. The '<' is the delimiter: a channel
+    first call and between calls alike. When the header is the only place
+    the call is named, or the only opener it has, it becomes the missing
+    '<tool_call>' / '<function=name>' instead (_header_call). The '<' is the delimiter: a channel
     name is glued to its content, so the name ends where the markup starts.
     A bare <atem:function_calls> with no header still closes the block too.
 
@@ -3628,8 +3645,52 @@ class _AtemPlainFilter:
     _SWITCH = "assistant to=user"
     _TOOL_XML = "<atem:function_calls>"
     _HDR = "assistant to="
-    # A tool channel: any recipient but user/self, glued onto a call's '<'.
-    _TOOL_HDR = re.compile(r"assistant to=(?!(?:user|self)(?![\w.]))[\w.]+(?=<)")
+    _PARAM = "<parameter="
+    _FUNC = "<function="
+    # A tool channel: any recipient but user/self, then the call's '<'. A
+    # stray '>' and whitespace may sit between them ('assistant to=read>\n
+    # <function=read>'). Without that allowance the call stayed inside
+    # <think> [OBSERVED 2026-12-09, B60, CB backend, byte-identical to the
+    # server's --debug dump].
+    _TOOL_HDR = re.compile(r"assistant to=(?!(?:user|self)(?![\w.]))([\w.]+)>?\s*(?=<)")
+    _LEAD_HDR = re.compile(r"to=([\w.]+)>?\s*(?=<)")
+
+    def _header_call(self, buf, m):
+        """What a matched tool-channel header becomes, or None to wait for more text.
+
+        Why: the header is not always redundant. Usually '<tool_call><function=
+        read>' follows it and it is dropped. But Glimmer also writes
+        'assistant to=read<parameter=filePath>...</function></tool_call>',
+        where the recipient is the only place the function's name appears.
+        Dropping it there lost the call, and the turn ended. That was both
+        agent-probe 'fix' failures of a run [OBSERVED 2026-12-09, B60,
+        greedy on the CB backend, raw chunks before this filter]. The plain
+        pipeline, on the same prompt, wrote the full Qwen-XML form.
+
+        The same header also stands in for a missing '<tool_call>':
+        'assistant to=read>\\n<function=read>...</function>\\n</tool_call>'
+        has no opener of its own. The block parser saw only the next
+        call's wrapped block, and the first call was lost [OBSERVED
+        2026-12-09, same dump].
+
+        In: the buffer and a _TOOL_HDR/_LEAD_HDR match in it. Out:
+        '<tool_call>\\n<function=NAME>\\n' when '<parameter=' follows (a
+        'functions.' prefix is cut, as ATEM recipients carry one).
+        '<tool_call>\\n' when '<function=' follows. '' when anything else
+        follows, such as '<tool_call>' or ATEM XML. None when the text so far
+        could still become either tag, so the caller holds it.
+        """
+        rest = buf[m.end():]
+        if rest.startswith(self._PARAM):
+            name = m.group(1)
+            if name.startswith("functions."):
+                name = name[len("functions."):]
+            return f"<tool_call>\n<function={name}>\n"
+        if rest.startswith(self._FUNC):
+            return "<tool_call>\n"
+        if any(len(rest) < len(t) and t.startswith(rest) for t in (self._PARAM, self._FUNC)):
+            return None
+        return ""
 
     def __init__(self):
         """Fresh filter, one per generation — state below is per-stream."""
@@ -3655,13 +3716,14 @@ class _AtemPlainFilter:
         the content beside the call.
 
         In: the current buffer. Out: 0 when the tail cannot grow into a
-        header; otherwise how many trailing characters to hold. A finished
-        name followed by anything but '<' or a name character is prose, not a
-        header, so it is never held.
+        header; otherwise how many trailing characters to hold. A name may
+        be followed by one '>' and whitespace before its '<'
+        (_TOOL_HDR). Anything else after the name is prose, not a header,
+        so it is never held.
         """
         buf = self._buf
         k = buf.rfind(self._HDR)
-        if k >= 0 and re.fullmatch(r"[\w.]*", buf[k + len(self._HDR):]):
+        if k >= 0 and re.fullmatch(r"[\w.]*(?:(?<=[\w.])>?\s*)?", buf[k + len(self._HDR):]):
             return len(buf) - k
         for ln in range(min(len(buf), len(self._HDR) - 1), 0, -1):
             if self._HDR.startswith(buf[-ln:]):
@@ -3692,14 +3754,17 @@ class _AtemPlainFilter:
                         self._state = "answer"
                     continue
                 # Tool channel straight from the header (no reasoning first):
-                # the name ends where its ATEM XML starts — '<' delimits.
-                m = re.match(r"to=[\w.]+(?=<)", lead)
-                if m:
-                    self._buf = lead[m.end():]
+                # the name ends where its call starts — '<' delimits.
+                m = self._LEAD_HDR.match(lead)
+                if m and not lead.startswith(self._OPENERS):
+                    rep = self._header_call(lead, m)
+                    if rep is None:
+                        break  # '<para...': hold until it is or is not a parameter
+                    self._buf = rep + lead[m.end():]
                     self._state = "answer"
                     continue
                 if (not lead or any(o.startswith(lead) for o in self._OPENERS)
-                        or re.fullmatch(r"to=[\w.]*", lead)):
+                        or re.fullmatch(r"to=[\w.]*(?:(?<=[\w.])>?\s*)?", lead)):
                     break  # could still grow into a channel header — hold
                 self._state = "answer"  # no header at all — pass through
                 continue
@@ -3713,12 +3778,21 @@ class _AtemPlainFilter:
                        "hdr": h.start() if h else big}
                 first = min(pos, key=pos.get)
                 if pos[first] < big:
+                    rep = self._header_call(self._buf, h) if first == "hdr" else ""
+                    if rep is None:
+                        # '<para...' after the header: emit the reasoning
+                        # before it, hold the header until the tag is known.
+                        if h.start():
+                            out.append(self._buf[:h.start()])
+                            self._buf = self._buf[h.start():]
+                        break
                     out.append(self._buf[:pos[first]] + "</think>\n")
                     if first == "switch":
                         self._buf = self._buf[i + len(self._SWITCH):]
                     elif first == "hdr":
-                        # Tool channel: drop the header, keep the call.
-                        self._buf = self._buf[h.end():]
+                        # Tool channel: the header goes; its name stays when
+                        # it is the only name the call has (_header_call).
+                        self._buf = rep + self._buf[h.end():]
                     else:
                         # Bare ATEM call: the marker is the call, keep it.
                         self._buf = self._buf[j:]
@@ -3731,8 +3805,21 @@ class _AtemPlainFilter:
                     out.append(emit)
                 break
             # answer: pass through, minus the header in front of each further
-            # call ('</tool_call>assistant to=glob<tool_call>').
-            self._buf = self._TOOL_HDR.sub("", self._buf)
+            # call ('</tool_call>assistant to=glob<tool_call>'), or the header
+            # turned into the call's opener (_header_call).
+            parts, pos, pending = [], 0, None
+            for m in self._TOOL_HDR.finditer(self._buf):
+                rep = self._header_call(self._buf, m)
+                if rep is None:
+                    pending = m.start()
+                    break
+                parts.append(self._buf[pos:m.start()] + rep)
+                pos = m.end()
+            if pending is not None:
+                out.append("".join(parts) + self._buf[pos:pending])
+                self._buf = self._buf[pending:]
+                break
+            self._buf = "".join(parts) + self._buf[pos:]
             held = self._header_tail()
             emit = self._buf[:-held] if held else self._buf
             self._buf = self._buf[-held:] if held else ""

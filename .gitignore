@@ -13,6 +13,9 @@ __pycache__/
 bench-results/
 bench/pelicans/
 bench/agent-probe/
+# --debug server logs for tool-call shape mapping (scripts/tool-call-shapes.py):
+# full request bodies, tens of MB.
+bench/glimmer-calls/
 scripts/.watch_title
 scripts/.watch_body.md
 scripts/.upstream_title

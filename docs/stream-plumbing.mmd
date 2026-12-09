@@ -17,7 +17,8 @@
 %% Updated 2026-12-08: _rebuild_vlm_pipe before the penalty-free retry (genai 2026.5.0 keeps a pipe that threw broken).
 %% Updated 2026-12-08: usage carries cached_tokens from perf_metrics (genai 2026.5.0+).
 %% Updated 2026-12-09: preseeded_for takes raw_prompt='roles'; the LLM seams carry reasoning_content into ChatHistory.
-%% covers: nollama.py:_rebuild_vlm_pipe,extract_usage,usage_block,_hit_token_cap,ollama_counts,_usage_frame,_apply_tuning,_tuning_for,_model_family,_apply_thinking_switch,_no_think_requested,_nothink_render_ok,render_nothink_prompt,preseeded_for,stream_tokens,stream_vlm_tokens,_reset_vlm_state,_vlm_penalty_guard,_is_placeholder_bounds_error,_note_poisoned,_is_poisoned_context_error,stream_llm,stream_vlm,_sse_stream,_ollama_stream_chat,_ollama_stream_generate,generate_llm,generate_vlm,cancel,explain_genai_error,_AtemPlainFilter,_ThinkSplitter,_split_think,_ToolCallGate,_prompt_preseeds_think,_pythonic_calls,_strip_tool_markup
+%% Updated 2026-12-09: _AtemPlainFilter keeps a tool header's name when the call has no other (_header_call).
+%% covers: nollama.py:_header_call,_rebuild_vlm_pipe,extract_usage,usage_block,_hit_token_cap,ollama_counts,_usage_frame,_apply_tuning,_tuning_for,_model_family,_apply_thinking_switch,_no_think_requested,_nothink_render_ok,render_nothink_prompt,preseeded_for,stream_tokens,stream_vlm_tokens,_reset_vlm_state,_vlm_penalty_guard,_is_placeholder_bounds_error,_note_poisoned,_is_poisoned_context_error,stream_llm,stream_vlm,_sse_stream,_ollama_stream_chat,_ollama_stream_generate,generate_llm,generate_vlm,cancel,explain_genai_error,_AtemPlainFilter,_ThinkSplitter,_split_think,_ToolCallGate,_prompt_preseeds_think,_pythonic_calls,_strip_tool_markup
 flowchart TB
   stream_tokens["DeviceSlot.stream_tokens<br/>SEAM between backend and protocol.<br/>Owns: worker thread, lock, binding the<br/>caller's per-request cancel token to<br/>slot._cancel INSIDE the lock, _stream_error.<br/>A token already set at lock time skips<br/>generate (client left while queued).<br/>Yields str chunk, or None after
   'heartbeat' quiet seconds"]
@@ -132,7 +133,7 @@ flowchart TB
   tool_stream --> splitter
   tool_stream --> gate
 
-  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text,<br/>and 'assistant to=NAME' glued onto a<br/>call's markup closes think, header dropped<br/>(GenAI strips the markers)"]
+  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text,<br/>and 'assistant to=NAME' glued onto a<br/>call's markup closes think, header dropped,<br/>or turned into the missing &lt;tool_call&gt; /<br/>&lt;function=NAME&gt; when it is the call's only<br/>opener or name (_header_call).<br/>(GenAI strips the markers)"]
   stream_vlm_tokens --> atem
   atem --> splitter
 
