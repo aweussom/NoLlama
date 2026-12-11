@@ -210,6 +210,13 @@ On a predictable prompt several seeds can land on the same answer, which is
 the model being confident, not the seed being ignored. Before 2026-10-25
 the seed was accepted and ignored (T-049).
 
+A client that cannot vary the seed per request (one fixed request body for
+a whole agent session) can start the server with **`--random-seed`**: a
+request that samples and sends no seed then gets a fresh seed every time.
+A seed the client does send still wins, and greedy requests are untouched.
+It is off by default, so the paragraph above stays true unless you ask.
+`/health`'s `provenance.random_seed` says which mode the server is in.
+
 One exception, from the runtime, not NoLlama: **with prefix caching on
 (the GPU/CPU default), the first request for a new prompt can differ from
 its repeats at the same seed.** The cached prefix is numerically a hair off

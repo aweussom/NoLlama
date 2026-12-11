@@ -36,6 +36,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import sys
 import time
@@ -4606,11 +4607,23 @@ def apply_seed(gen, seed):
     `options.seed` (Ollama) to get a different sample got the same one.
     Reproducible-by-default stays: no seed, no change. T-049.
 
+    --random-seed (RANDOM_SEED) changes only the no-seed case, and only
+    when gen.do_sample is already set: each such request gets a fresh
+    seed. Why: a client that cannot vary `seed` per request (nopilot's
+    `extra` is one fixed object per session) otherwise replays seed 0 on
+    every request of an agent loop, which is not what Ollama does; nl16
+    tests both (mail 1796939555, owner's "try all", 2026-12-10). A switch,
+    not a new default, so benchmarks that rely on repeatability keep it.
+
     In: the config and the raw request value (int, numeric string, None).
     Out: nothing. A value that is not an integer is ignored rather than
     rejected, the same leniency the penalties get; negatives wrap into
     rng_seed's unsigned 64-bit range instead of raising in the binding.
+    Call it after do_sample is decided, or --random-seed sees greedy.
     """
+    if seed is None and RANDOM_SEED and getattr(gen, "do_sample", False):
+        gen.rng_seed = secrets.randbits(63)
+        return
     if seed is None or isinstance(seed, bool):
         return
     try:
@@ -4621,6 +4634,7 @@ def apply_seed(gen, seed):
 
 PROMPT_CACHE = True   # prefix-KV caching on GPU/CPU LLM slots (set False via --no-prompt-cache)
 PROMPT_CACHE_GB = None  # KV pool GB pinned via --cache-size-gb; None = auto-size per slot at load
+RANDOM_SEED = False  # --random-seed: a sampled request with no seed gets a fresh one (apply_seed)
 AUTO_KV_MIN_GB = 2    # auto-size floor — the old fixed default; also the fallback when the
                       # device budget or model geometry can't be read
 AUTO_KV_TOKENS = 65536  # auto-size cap, in tokens of the model's KV geometry: covers an
@@ -6573,6 +6587,7 @@ def build_provenance(devices):
         "offload_ratio": OFFLOAD_RATIO,
         "cache_size_gb": PROMPT_CACHE_GB,
         "prompt_cache": PROMPT_CACHE,
+        "random_seed": RANDOM_SEED,
     }
 
 
@@ -6884,6 +6899,11 @@ def parse_args():
                         f"weights leave free, floor {AUTO_KV_MIN_GB} GB, cap "
                         f"~{AUTO_KV_TOKENS // 1024}k tokens). Pass a number "
                         f"to pin it.")
+    p.add_argument("--random-seed", action="store_true",
+                   help="A request that samples (temperature > 0) and sends no seed "
+                        "gets a fresh random seed. Default off: the runtime then seeds "
+                        "with 0, so the same request returns the same text. For "
+                        "clients that cannot vary `seed` per request.")
     p.add_argument("--prewarm", default=None, metavar="FILE",
                    help="Prefill a saved agent prompt at startup so the first turn is a "
                         "cache hit (no cold-prefill stall). The file auto-populates from the "
@@ -6925,7 +6945,7 @@ def main():
     global primary, secondary, whisper_slot, embed_slot, max_dim, debug, vscode_compat
     global PREWARM_SLOT
     global PROMPT_CACHE, PROMPT_CACHE_GB, PREWARM_FILE, OFFLOAD_RATIO, THINK_IN_CONTENT
-    global GPU_LARGE_ALLOC, TOOL_TEMPLATE, IGNORE_IR_VERSION, PROVENANCE
+    global GPU_LARGE_ALLOC, TOOL_TEMPLATE, IGNORE_IR_VERSION, PROVENANCE, RANDOM_SEED
     global VSCODE_OLLAMA_VERSION, WHISPER_MIN_SPREAD_DB
 
     args = parse_args()
@@ -6947,6 +6967,10 @@ def main():
     VSCODE_OLLAMA_VERSION = args.vscode_ollama_version
     PROMPT_CACHE = not args.no_prompt_cache
     PROMPT_CACHE_GB = args.cache_size_gb
+    RANDOM_SEED = args.random_seed
+    if RANDOM_SEED:
+        print("  sampling: a fresh seed per request when none is sent (--random-seed)",
+              flush=True)
     THINK_IN_CONTENT = args.think_in_content
     TOOL_TEMPLATE = args.tool_template
     if TOOL_TEMPLATE != "ours":

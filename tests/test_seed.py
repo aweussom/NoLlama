@@ -60,6 +60,47 @@ def test_negative_seed_wraps_instead_of_raising():
     assert g.rng_seed == 0xFFFFFFFFFFFFFFFF
 
 
+def _with_random_seed(fn):
+    import nollama
+    old = nollama.RANDOM_SEED
+    nollama.RANDOM_SEED = True
+    try:
+        fn()
+    finally:
+        nollama.RANDOM_SEED = old
+
+
+def test_random_seed_draws_fresh_seeds_when_sampling():
+    def run():
+        seeds = set()
+        for _ in range(5):
+            g = _gen()
+            g.do_sample = True
+            apply_seed(g, None)
+            seeds.add(g.rng_seed)
+        assert len(seeds) == 5
+    _with_random_seed(run)
+
+
+def test_random_seed_leaves_greedy_alone():
+    def run():
+        g = _gen()
+        g.do_sample = False
+        default = g.rng_seed
+        apply_seed(g, None)
+        assert g.rng_seed == default
+    _with_random_seed(run)
+
+
+def test_random_seed_never_overrides_a_client_seed():
+    def run():
+        g = _gen()
+        g.do_sample = True
+        apply_seed(g, 1234)
+        assert g.rng_seed == 1234
+    _with_random_seed(run)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
