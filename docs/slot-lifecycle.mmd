@@ -16,6 +16,7 @@
 %% Updated 2026-10-02: ir_runtime_mismatch refuses an IR newer than the runtime
 %%   before any pipeline is built (T-009); every slot type checks it.
 %% covers: nollama.py:_gpu_keepalive,_keepalive_eligible,_LoadProgress,_load_time_key,_remembered_load_time,_record_load_time,main,is_vlm,_verify_weights_integrity,ir_runtime_mismatch,_runtime_pair,read_ir_rt_info,_resolve_kv_pool,_gpu_is_integrated,_preflight_memory,_preflight_verdict,_largest_weight_tensor_bytes,_gpu_large_alloc_props,npu_arch_warning,load,warmup,_prewarm_slot,_idle_watchdog,ensure_loaded,_reload_failed,_build_pipeline,unload,_load_in_background
+%% Updated 2026-12-15: main starts _stall_watchdog; a hung generation puts the slot in error.
 %% Updated 2026-11-08: _slot_class and the OptimumSlot branch are gone (N-033);
 %%   every LLM/VLM slot is a DeviceSlot.
 flowchart TB
@@ -107,6 +108,8 @@ flowchart TB
 
   poisoned_slot["status = error<br/>_note_poisoned (stream-plumbing.mmd)<br/>after CL_OUT_OF_RESOURCES"]
   ready -.->|"GPU driver context poisoned"| poisoned_slot
+  ready -.->|"_stall_watchdog: no token for<br/>--stall-timeout (stream-plumbing.mmd)"| stalled_slot["status = error, generation hung.<br/>Not unloaded; back to ready only<br/>if the native call returns"]
+  stalled_slot -.-> WATCHDOGGUARD
   poisoned_slot -.->|"never unloaded, never reloaded;<br/>operator restarts the process"| WATCHDOGGUARD
 
   WATCHDOGGUARD["THE 'status != ready' SKIP IS NOT AN OPTIMISATION.

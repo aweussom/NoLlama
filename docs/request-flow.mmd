@@ -10,7 +10,8 @@
 %%         ALL-CAPS nodes = prose annotations.
 %% Palette: route (blue) = request handling, gen (green) = generation paths,
 %%          client (yellow) = client-visible surfaces, warn (orange) = annotations.
-%% covers: nollama.py:_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template
+%% Updated 2026-12-15: _xml_calls scans the XML form; _junk_tail stops runaway closing tags; length wins over tool_calls.
+%% covers: nollama.py:_xml_calls,_xml_params,_param_end,_junk_tail,_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template
 flowchart TB
   openai_client["OpenAI client<br/>POST /v1/chat/completions<br/>(port 8000 or 11434)"]
   ollama_client["Ollama client<br/>POST /api/chat | /api/generate"]
@@ -29,7 +30,7 @@ flowchart TB
   stream_llm["stream_llm<br/>SSE tokens + keepalive"]
   stream_vlm["stream_vlm<br/>SSE tokens (VLM)"]
   _sse_tool_stream["_sse_tool_stream<br/>token-streamed: reasoning_content live,<br/>content live until _ToolCallGate sees an<br/>opener; the held text goes to parse_tool_calls.<br/>Nothing held and the turn ended inside an<br/>unclosed think: that block is parsed instead,<br/>or sent as the answer if it holds no call.<br/>Usage chunk after the finish when asked"]
-  generate_blocking["generate_llm / generate_vlm<br/>blocking JSON reply via _assistant_message<br/>(think span -> reasoning_content;<br/>finish length when _hit_token_cap, except<br/>that parsed tool_calls still win — T-048)"]
+  generate_blocking["generate_llm / generate_vlm<br/>blocking JSON reply via _assistant_message<br/>(think span -> reasoning_content;<br/>finish length when _hit_token_cap, also<br/>when it carries tool_calls — T-048)"]
   parse_tool_calls["parse_tool_calls<br/>Qwen3 XML (incl. mis-nested close and<br/>a declared tool as a bare tag), Hermes, ATEM,<br/>bare function=, Mistral, Llama, DeepSeek,<br/>bare-JSON fallback"]
 
   openai_client --> chat_completions
@@ -77,6 +78,13 @@ flowchart TB
   render_roles_prompt -.->|"template drops the thinking,<br/>or genai cannot render it:<br/>None, flattened prompt stands"| generate_blocking
 
   _sse_tool_stream --> parse_tool_calls
+  _sse_tool_stream -.->|"held text grew 500 chars"| _junk_tail
+  _junk_tail["_junk_tail<br/>60 closing tags in a row, no word between:<br/>stop the generation, cut the run off,<br/>keep the call before it. No call -> length"]
+  _junk_tail -.-> parse_tool_calls
+  parse_tool_calls --> _xml_calls
+  _xml_calls["_xml_calls / _xml_params<br/>wrapped and bare Qwen XML, earliest opener<br/>first. No closing tag: a call only when<br/>declared, required params present, no text after"]
+  _xml_calls --> _param_end
+  _param_end["_param_end<br/>the close that a tag follows and that<br/>balances the openers inside the value:<br/>a written file may hold tool-call markup"]
   generate_blocking -->|tools active| parse_tool_calls
 
   GATED["TOOL TURNS STREAM (2026-08-30, issue #36): reasoning and answer
@@ -103,6 +111,6 @@ flowchart TB
   classDef client fill:#ffffcc,stroke:#b3b300,color:#000
   classDef warn fill:#fec,stroke:#a60,color:#000
   class chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,pathpick route
-  class stream_llm,stream_vlm,_sse_tool_stream,generate_blocking,parse_tool_calls,render_nothink_prompt,render_roles_prompt,render_native_tool_prompt gen
+  class stream_llm,stream_vlm,_sse_tool_stream,generate_blocking,parse_tool_calls,_xml_calls,_param_end,_junk_tail,render_nothink_prompt,render_roles_prompt,render_native_tool_prompt gen
   class openai_client,ollama_client,refuse400,refuse503 client
   class GATED,NPUGATE warn

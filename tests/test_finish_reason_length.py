@@ -61,12 +61,20 @@ def test_assistant_message_reports_stop_without_cap():
     assert finish == "stop"
 
 
-def test_tool_calls_win_over_cap():
-    # Deliberate: parse_tool_calls produced structured calls, so the turn is
-    # actionable and the clients in docs/dev/tool-calling.md branch on this.
+def test_cap_wins_over_tool_calls_and_the_calls_stay():
+    # Reversed 2026-12-15: three nl16c answers cut at 16k tokens were
+    # reported as ordinary calls, so the client never knew (TODONT.md).
     calls = [{"id": "c1", "type": "function",
               "function": {"name": "f", "arguments": "{}"}}]
-    _, finish = _assistant_message("", calls, False, True)
+    message, finish = _assistant_message("", calls, False, True)
+    assert finish == "length"
+    assert message["tool_calls"] == calls
+
+
+def test_tool_calls_without_cap_report_tool_calls():
+    calls = [{"id": "c1", "type": "function",
+              "function": {"name": "f", "arguments": "{}"}}]
+    _, finish = _assistant_message("", calls, False, False)
     assert finish == "tool_calls"
 
 

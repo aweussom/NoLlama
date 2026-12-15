@@ -148,6 +148,16 @@ unload discards it until the next restart, which is why mixing
 `/health` reports `idle_unloaded` slots; the overall status stays
 `ready` because requests can still be served (with a reload).
 
+### When a generation hangs
+
+If a streamed generation goes **30 minutes without a single token**, NoLlama
+treats it as hung: the slot's status in `/health` becomes `error` with the
+reason, and clients waiting on it get an error instead of endless
+keep-alives. Restart NoLlama to recover. Change the limit with
+`--stall-timeout <seconds>`, `0` turns it off. Keep it longer than your
+slowest prefill: a big agent prompt on a weak iGPU can take many minutes
+before its first token.
+
 ### Repetition penalty (`nollama.ini`)
 
 NoLlama applies a **repetition penalty of 1.05** to every request unless the
@@ -304,7 +314,9 @@ only. An empty think block (a `/no_think` turn) is dropped.
 
 Tool-enabled turns stream too: reasoning and any prose before the call arrive
 token by token, then the parsed `tool_calls` delta and
-`finish_reason: "tool_calls"`. Start the server with `--think-in-content` to
+`finish_reason: "tool_calls"`. A turn cut by `max_tokens` ends with
+`finish_reason: "length"`, also when it carries tool calls: the calls in it
+are complete, but the model may not have been done. Start the server with `--think-in-content` to
 get the pre-2026-08-30 shape (tags inside `content`) for a client that
 depends on it. The Ollama API (`/api/chat`) is unaffected either way.
 

@@ -1797,19 +1797,24 @@ def explain_genai_error(e, slot=None):
 #   </tool_call>
 # ---------------------------------------------------------------------------
 
-_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
-_FUNCTION_RE = re.compile(r"<function=([^>\s]+)\s*>(.*?)</function>", re.DOTALL)
-# A <function=NAME> whose </function> never came before the block's
-# </tool_call> — only ever tried inside an already-delimited <tool_call> block.
-_FUNCTION_OPEN_RE = re.compile(r"<function=([^>\s]+)\s*>(.*)", re.DOTALL)
+_FUNCTION_OPEN_RE = re.compile(r"<function=([^>\s]+)\s*>")
 # A block that opens with the tool's name as its own tag ('<bash>' where
 # '<function=bash>' belongs). Muse Glimmer wrote one at an agent-probe step
-# [OBSERVED 2026-12-09, B60, --debug raw dump]. Group 2 runs to the block's
-# end, so a '</bash>', a '</function>' or no close at all parse the same.
-# parse_tool_calls takes it only for a declared tool.
-_BARE_TOOL_TAG_RE = re.compile(r"<([A-Za-z_][\w.\-]*)>\s*(.*)", re.DOTALL)
-_ORPHAN_CLOSE_RE = re.compile(r"</(?:function|tool_call)>\s*")
-_PARAM_RE = re.compile(r"<parameter=([^>\s]+)\s*>(.*?)</parameter>", re.DOTALL)
+# [OBSERVED 2026-12-09, B60, --debug raw dump]. _xml_calls takes it only
+# inside a <tool_call> and only for a declared tool.
+_BARE_TOOL_TAG_RE = re.compile(r"<([A-Za-z_][\w.\-]*)>")
+_ORPHAN_TAG_RE = re.compile(r"</(?:function|tool_call)>\s*|<tool_call>\s*")
+_ANY_TAG_RE = re.compile(r"</?[A-Za-z_][^<>\n]*>")
+_PARAM_OPEN_RE = re.compile(r"<parameter=([^>\s]+)\s*>")
+# Where a call's parameter list continues or ends (_xml_params).
+_PARAM_STEP_RE = re.compile(
+    r"<parameter=([^>\s]+)\s*>|</function>|</?tool_call>|<function=")
+_PARAM_TAG_RE = re.compile(r"<parameter=[^>\s]+\s*>|</parameter>")
+# What may follow a </parameter> that really ends a parameter: the next tag,
+# or the end of the text. Inside a source file it is usually a quote.
+_AFTER_PARAM_RE = re.compile(r"\s*(?:<parameter=|<function=|<tool_call>|</|\Z)")
+# A run of nothing but closing tags, stray openers and whitespace (_junk_tail).
+_JUNK_RUN_RE = re.compile(r"(?:</[\w:.\-]{1,40}>|<tool_call>|\s)+")
 # Muse Glimmer ATEM protocol (see the model's chat_template.jinja)
 _ATEM_BLOCK_RE = re.compile(
     r"<atem:function_calls>\s*(.*?)\s*</atem:function_calls>", re.DOTALL)
@@ -2247,6 +2252,212 @@ def render_native_tool_prompt(model_dir, messages, tools):
         return None
 
 
+def _tool_required_params(tools):
+    """Map {tool_name: set of required parameter names}.
+
+    Why: a call the model never closed may have been cut between two
+    parameters, and running it would act on half a request. The schema's own
+    `required` list tells the two apart (_xml_calls).
+    """
+    required = {}
+    for t in tools or []:
+        fn = t.get("function", t) if isinstance(t, dict) else {}
+        if fn.get("name"):
+            required[fn["name"]] = set((fn.get("parameters") or {}).get("required") or [])
+    return required
+
+
+def _param_end(text, start):
+    """Find the </parameter> that ends the value starting at `start`.
+
+    Why not simply the first one: an agent that edits NoLlama writes tool-call
+    markup as file content, and the first </parameter> is then inside the
+    value. The argument was cut there and the rest of the file went out as
+    prose [OBSERVED 2026-12-10, Glimmer on the B60, bench round nl15].
+
+    Two signs mark the real end: a tag (or the end of the text) follows it,
+    and the openers and closers inside the value balance. Both together win.
+    A value that names only one of the pair, such as a grep for
+    '<parameter=', never balances; then the first close followed by a tag is
+    taken, and failing that the first close of any kind.
+
+    In: the whole text and the offset just past '<parameter=NAME>'. Out: the
+    regex match of the closing tag, or None when the value never closes. An
+    unclosed value whose only candidate lies in a LATER call is None too, so
+    one broken call does not swallow the next.
+    """
+    depth, first, followed = 0, None, None
+    for m in _PARAM_TAG_RE.finditer(text, start):
+        if m.group(0) != "</parameter>":
+            depth += 1
+            continue
+        first = first or (m, depth)
+        if _AFTER_PARAM_RE.match(text, m.end()):
+            if depth == 0:
+                return m
+            followed = followed or (m, depth)
+        depth -= 1
+    pick = followed or first
+    if pick is None:
+        return None
+    m, depth = pick
+    if depth > 0 and "</tool_call>" in text[start:m.start()]:
+        return None
+    return m
+
+
+def _xml_params(text, pos, types):
+    """Read the <parameter=...> list of one Qwen-XML call.
+
+    In: the text, the offset just past the call's opening tag, and the
+    tool's {param: schema type}. Out: (args, end), where end is the offset
+    after the last complete parameter. An unclosed parameter is left out and
+    end stays in front of it, so the caller can see that the call was cut.
+    """
+    args = {}
+    while True:
+        m = _PARAM_STEP_RE.search(text, pos)
+        if not m or not m.group(1):
+            return args, pos
+        close = _param_end(text, m.end())
+        if close is None:
+            return args, pos
+        key = m.group(1).strip()
+        args[key] = _coerce_value(text[m.end():close.start()], types.get(key, "string"))
+        pos = close.end()
+
+
+def _xml_calls(text, tools, wrapped):
+    """Scan for Qwen-XML calls, wrapped in <tool_call> or bare.
+
+    Why a scanner and not one regex per shape: where a call ends depends on
+    where its parameters end (_param_end), which a lazy `.*?</function>`
+    cannot know.
+
+    A call with no closing tag at all is taken only when it looks finished:
+    a declared tool, every required parameter present, at least one
+    parameter, and nothing but stray closing tags after it. Glimmer ended a
+    session on one, and the client took the text as the final answer
+    [OBSERVED 2026-12-11, B60, bench round nl16c, cancel-reaches step 59].
+    A call cut in the middle of a value stays text.
+
+    Why the wrapped pass also takes a bare call of a declared tool when it
+    comes first: its argument may hold a whole <tool_call> block (a file
+    being written), which would otherwise be run in its place.
+
+    In: the text, the request's tools, and the form to look for: wrapped, or
+    bare calls of any name. Out: (calls, content, found): calls as
+    (name, args) pairs, content with the calls' text removed, and found True
+    when a complete <tool_call> block was seen even if nothing in it parsed.
+    """
+    param_types, required = _tool_param_types(tools), _tool_required_params(tools)
+    calls, keep, found = [], [], False
+    pos = kept = 0  # scan position; start of the text not yet copied to keep
+    while True:
+        start = text.find("<tool_call>", pos) if wrapped else -1
+        if wrapped and start < 0:
+            break
+        m = _FUNCTION_OPEN_RE.search(text, pos, start if wrapped else len(text))
+        while wrapped and m and m.group(1).strip() not in param_types:
+            m = _FUNCTION_OPEN_RE.search(text, m.end(), start)
+        in_block = wrapped and not m
+        if in_block:
+            body = start + len("<tool_call>")
+            block_end = text.find("</tool_call>", body)
+            if text[body:].lstrip()[:1] not in ("{", "["):
+                m = _FUNCTION_OPEN_RE.search(text, body, block_end if block_end >= 0 else len(text))
+                if not m:
+                    lead = len(text[body:]) - len(text[body:].lstrip())
+                    bare = _BARE_TOOL_TAG_RE.match(text, body + lead)
+                    m = bare if bare and bare.group(1) in param_types else None
+            if not m:
+                if block_end < 0:
+                    pos = body
+                    continue
+                # JSON inside <tool_call> (Hermes / Qwen2.5 style)
+                found = True
+                try:
+                    obj = json.loads(text[body:block_end].strip())
+                except (ValueError, TypeError):
+                    obj = None
+                name, args = _extract_name_args(obj)
+                if name:
+                    calls.append((name, args))
+                keep.append(text[kept:start])
+                pos = kept = block_end + len("</tool_call>")
+                continue
+        elif m:
+            start = m.start()
+        else:
+            break
+
+        name = m.group(1).strip()
+        args, end = _xml_params(text, m.end(), param_types.get(name, {}))
+        openers = ("<tool_call>",) if in_block else ("<tool_call>", "<function=")
+        bound = min((at for at in (text.find(o, end) for o in openers) if at >= 0),
+                    default=len(text))
+        # Last closer wins: '</tool_call>' normally follows '</function>'. In a
+        # mis-nested call it comes first, and the orphan is cleaned up later.
+        stop = -1
+        for tag in ("</function>", "</tool_call>") if in_block else ("</function>",):
+            at = text.find(tag, end, bound)
+            if at >= 0:
+                stop = at + len(tag)
+        if stop < 0:
+            tail = text[end:bound]
+            finished = (name in param_types and args and required[name] <= set(args)
+                        and "<parameter" not in tail
+                        and not re.sub(r"</[\w:.\-]*\Z", "", _ANY_TAG_RE.sub("", tail)).strip())
+            if not finished:
+                pos = m.end()
+                continue
+            stop = bound
+        found = True
+        calls.append((name, args))
+        keep.append(text[kept:start])
+        pos = kept = stop
+    content = ("".join(keep) + text[kept:]).strip()
+    if calls:
+        # Orphaned tags beside a parsed call are litter, never an answer, and
+        # so is a remainder with no words in it ('</code></parameter>...').
+        content = _ORPHAN_TAG_RE.sub("", content).strip()
+        if not _ANY_TAG_RE.sub("", content).strip():
+            content = ""
+    return calls, content, found
+
+
+JUNK_RUN_TAGS = 60  # closing tags in a row, nothing between them, that end a tool turn (_junk_tail)
+
+
+def _junk_tail(text):
+    """Where a runaway run of closing tags starts, or None.
+
+    Why: at repetition_penalty 1.0 Glimmer wrote one good call and then
+    '</function> </code></parameter>' about 2000 times, to max_tokens.
+    Three such answers took 45 of an attempt's 65 minutes
+    [OBSERVED 2026-12-11, B60, bench round nl16c, raw-client steps 20-22].
+    No real text has JUNK_RUN_TAGS closing tags with no word between them,
+    ten of them </function>.
+
+    In: the text held so far. Only its last 8000 characters are looked at,
+    so it is cheap to call while tokens arrive. Out: the offset to cut at, or
+    None. The run starts with the good call's own closing tags, so the cut
+    comes after the first </function> (and its </tool_call>), not before.
+    """
+    base = max(0, len(text) - 8000)
+    last = None
+    for last in _JUNK_RUN_RE.finditer(text, base):
+        pass
+    # The text may stop in the middle of the next tag.
+    if not last or not re.fullmatch(r"(?:<[\w/:.\-]{0,41})?", text[last.end():]):
+        return None
+    run = last.group(0)
+    if run.count("</function>") < 10 or run.count(">") < JUNK_RUN_TAGS:
+        return None
+    own = re.search(r"</function>(?:\s*</tool_call>)?", run)
+    return last.start() + own.end()
+
+
 def parse_tool_calls(text, tools):
     """Extract tool calls from generated text.
 
@@ -2262,13 +2473,13 @@ def parse_tool_calls(text, tools):
     of the agent probe's fix task, and the lost call ended the turn
     [OBSERVED 2026-12-08, B60, byte-identical in two runs]. A block that
     names a declared tool as a bare tag ('<tool_call><bash><parameter=...')
-    is taken as that tool's call (_BARE_TOOL_TAG_RE). Both work only
-    inside a <tool_call> block, so prose mentioning <function=...> is never
-    a call.
+    is taken as that tool's call (_BARE_TOOL_TAG_RE), only inside a
+    <tool_call> block. Calls with no closing tag and markup inside an
+    argument: see _xml_calls and _param_end.
 
     In: generated text (think spans already split off) and the request's
     tools. Out: (content, calls); content loses the call markup and, when a
-    call was found, any orphaned </function> / </tool_call>.
+    call was found, the stray tags around it.
     """
     param_types = _tool_param_types(tools)
     known = set(param_types)
@@ -2282,41 +2493,10 @@ def parse_tool_calls(text, tools):
                          "arguments": json.dumps(args, ensure_ascii=False)},
         })
 
-    blocks = _TOOL_CALL_RE.findall(text)
-    if blocks:
-        content = _TOOL_CALL_RE.sub("", text).strip()
-        for block in blocks:
-            block = block.strip()
-            # Mis-nested close (</tool_call> before </function>): the block is
-            # already delimited, so an unclosed <function=...> in it is a
-            # slipped tag, not prose.
-            m = _FUNCTION_RE.search(block) or _FUNCTION_OPEN_RE.match(block)
-            if not m:
-                # The tool's name as a tag of its own ('<bash>' for
-                # '<function=bash>'), only for a tool the request declared.
-                bare = _BARE_TOOL_TAG_RE.match(block)
-                if bare and bare.group(1) in known:
-                    m = bare
-            if m:
-                name = m.group(1).strip()
-                args = {}
-                for k, v in _PARAM_RE.findall(m.group(2)):
-                    k = k.strip()
-                    args[k] = _coerce_value(v, param_types.get(name, {}).get(k, "string"))
-                add(name, args)
-            else:
-                # JSON inside <tool_call> (Hermes / Qwen2.5 style)
-                try:
-                    obj = json.loads(block)
-                except (ValueError, TypeError):
-                    obj = None
-                name, args = _extract_name_args(obj)
-                if name:
-                    add(name, args)
-        if tool_calls:
-            # The tail of a mis-nested call ('</function>\n</tool_call>') is
-            # left outside every block; it is markup, never an answer.
-            content = _ORPHAN_CLOSE_RE.sub("", content).strip()
+    calls, content, found = _xml_calls(text, tools, wrapped=True)
+    if found:
+        for name, args in calls:
+            add(name, args)
         return content, tool_calls
 
     # Muse Glimmer native: ATEM <atem:function_calls> blocks (the model's own
@@ -2339,20 +2519,13 @@ def parse_tool_calls(text, tools):
     # Qwen2.5-Coder native: bare <function=NAME>...</function> with NO
     # surrounding <tool_call> wrapper. The Qwen2.5-Coder models emit this form
     # regardless of the prompt we render, so the wrapped path above never fires
-    # for them. _FUNCTION_RE only matches the literal <function=...> syntax, so
-    # this won't trip on ordinary prose.
-    fn_blocks = list(_FUNCTION_RE.finditer(text))
-    if fn_blocks:
-        content = _FUNCTION_RE.sub("", text).strip()
-        for m in fn_blocks:
-            name = m.group(1).strip()
-            args = {}
-            for k, v in _PARAM_RE.findall(m.group(2)):
-                k = k.strip()
-                args[k] = _coerce_value(v, param_types.get(name, {}).get(k, "string"))
+    # for them. Only the literal <function=...> syntax matches, so this won't
+    # trip on ordinary prose.
+    calls, content, _ = _xml_calls(text, tools, wrapped=False)
+    if calls:
+        for name, args in calls:
             add(name, args)
-        if tool_calls:
-            return content, tool_calls
+        return content, tool_calls
 
     # Mistral: [TOOL_CALLS] followed by a JSON array of {name, arguments}.
     m = _MISTRAL_RE.search(text)
@@ -2430,6 +2603,9 @@ def parse_tool_calls(text, tools):
 
 class DeviceSlot:
     """One loaded model on one device."""
+
+    _pulse = None    # monotonic time of the streamed generation's last sign of life; None when idle
+    stalled = False  # silent past --stall-timeout: the native call is presumed hung (_check_stall)
 
     def __init__(self, device_name, device_id=None, npu_platform=None):
         """Bare slot, nothing loaded; every field's meaning is inline below.
@@ -3265,6 +3441,63 @@ class DeviceSlot:
         print(f"{datetime.now():%H:%M:%S} !! [{self.device_name}] slot taken out of "
               f"service: {self.error_reason}", flush=True)
 
+    def _check_stall(self, limit):
+        """Take the slot out of service when its generation has gone silent.
+
+        Why: a generate call can hang inside the native code with the lock
+        held. The SSE heartbeat then kept every waiting client alive for
+        good, and each new request queued behind it
+        [OBSERVED 2026-12-11, Glimmer on the B60: no token for over six
+        hours, one thread at a full core, no driver reset]. Nothing can stop
+        such a call from Python, so the slot says so: status "error", reason
+        in /health, waiting streams end with an error (_stall_error), and the
+        idle watchdog leaves it alone.
+
+        Why a slow machine is not harmed for good: the pulse starts when the
+        lock is taken, not when the request arrives, and if a token does come
+        after all, _end_pulse puts the slot back in service.
+
+        In: seconds of silence allowed. Out: True when this call marked the
+        slot. Streamed generations only; a blocking one shows no progress.
+        """
+        pulse = self._pulse
+        if self.stalled or pulse is None or time.monotonic() - pulse < limit:
+            return False
+        self.stalled = True
+        self.status = "error"
+        self.error_reason = (f"generation hung: no token for {limit:.0f}s "
+                             "(--stall-timeout); restart NoLlama")
+        self._cancel.set()  # if it ever wakes up, stop at the first token
+        print(f"{datetime.now():%H:%M:%S} !! [{self.device_name}] slot taken out of "
+              f"service: {self.error_reason}", flush=True)
+        return True
+
+    def _stall_error(self):
+        """End a waiting stream on a stalled slot: True when the caller must return.
+
+        Why both seams ask on every quiet heartbeat: the hung request and
+        those queued behind its lock would otherwise get keep-alives forever.
+        Sets _stream_error, which the consumers turn into an error frame.
+        """
+        if not self.stalled:
+            return False
+        self._stream_error = RuntimeError(self.error_reason)
+        return True
+
+    def _end_pulse(self):
+        """The streamed generate call returned or raised: no pulse to watch.
+
+        Why it also clears a stall: a call that comes back was slow, not
+        hung, and the slot works. A poisoned context is marked after this
+        (_note_poisoned) and stays marked.
+        """
+        self._pulse = None
+        if self.stalled:
+            self.stalled = False
+            self.status, self.error_reason = "ready", None
+            print(f"{datetime.now():%H:%M:%S} -- [{self.device_name}] the stalled "
+                  f"generation came back; slot in service again", flush=True)
+
     def cancel(self):
         """Signal the generation that currently holds the lock to stop.
 
@@ -3335,6 +3568,7 @@ class DeviceSlot:
             cancel = threading.Event()
 
         def streamer_callback(token):
+            self._pulse = time.monotonic()
             if cancel.is_set():
                 return True  # stop generation
             token_queue.put(token)
@@ -3346,7 +3580,11 @@ class DeviceSlot:
                     if cancel.is_set():
                         return  # client gone while we were queued; don't prefill for nobody
                     self._cancel = cancel
-                    result = self.pipe.generate(history, gen, streamer_callback)
+                    self._pulse = time.monotonic()
+                    try:
+                        result = self.pipe.generate(history, gen, streamer_callback)
+                    finally:
+                        self._end_pulse()
                     self.last_used = time.time()
                 extract_usage(result, usage)
             except Exception as e:
@@ -3366,6 +3604,8 @@ class DeviceSlot:
             except Empty:
                 if not t.is_alive():
                     return  # worker died without the sentinel — defensive
+                if self._stall_error():
+                    return
                 yield None  # heartbeat marker
                 continue
             if token is None:
@@ -3397,6 +3637,7 @@ class DeviceSlot:
             cancel = threading.Event()
 
         def streamer_callback(token):
+            self._pulse = time.monotonic()
             if cancel.is_set():
                 return True  # stop generation
             token_queue.put(token)
@@ -3415,6 +3656,7 @@ class DeviceSlot:
                                   streamer=streamer_callback)
                     if images:
                         kwargs["images"] = images[0] if len(images) == 1 else images
+                    self._pulse = time.monotonic()
                     try:
                         result = self.pipe.generate(**kwargs)
                     except Exception as e:
@@ -3430,7 +3672,10 @@ class DeviceSlot:
                         self._warn_penalty_disabled()
                         gen.repetition_penalty = 1.0
                         self._rebuild_vlm_pipe()  # see generate_vlm
+                        self._pulse = time.monotonic()
                         result = self.pipe.generate(**kwargs)
+                    finally:
+                        self._end_pulse()
                     self.last_used = time.time()
                 extract_usage(result, usage)
             except Exception as e:
@@ -3450,6 +3695,8 @@ class DeviceSlot:
             except Empty:
                 if not t.is_alive():
                     return  # worker died without the sentinel — defensive
+                if self._stall_error():
+                    return
                 yield None  # heartbeat marker
                 continue
             if token is None:
@@ -4568,6 +4815,9 @@ class WhisperSlot:
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 MAX_REQUEST_BYTES = 50 * 1024 * 1024  # 50 MB — enough for large base64 images
+# --stall-timeout. Far above the slowest prefill measured (about 6 min for a
+# 21k-token prompt on the 285K iGPU), because a false alarm cuts a working turn.
+STALL_TIMEOUT = 1800
 HEARTBEAT_SECS = 15  # SSE keep-alive cadence during long prefill (big prompts / tool turns)
 THINK_IN_CONTENT = False  # legacy wire shape: <think> stays inside content (--think-in-content)
 _DELTA_KEY = {"reasoning": "reasoning_content", "content": "content"}  # _ThinkSplitter kind -> delta field
@@ -4772,12 +5022,10 @@ def _assistant_message(text, tool_calls, preseeded=False, hit_cap=False):
     and content is None on a call-only turn per the OpenAI spec. Returns
     (message, finish_reason).
 
-    `hit_cap` makes the answer "length" instead of "stop"; see _hit_token_cap.
-    **Parsed tool calls still win over it**, deliberately: parse_tool_calls
-    produced structured calls, so the turn is actionable, and the clients in
-    docs/dev/tool-calling.md branch on "tool_calls". A truncated call that
-    still parses is therefore reported as a call — if that ever bites, the fix
-    is to report "length" and let the client decide, not to drop the calls.
+    `hit_cap` makes the answer "length", also when it carries tool calls; see
+    _hit_token_cap. The calls stay in the message and the client decides.
+    Until 2026-12-15 calls won over the cap, and three answers cut at 16k
+    tokens looked like ordinary turns to the client (TODONT.md).
 
     A reply that sits wholly inside a <think> it never closed, with no call,
     is also sent as content -- the same rescue as _sse_tool_stream, so an
@@ -4792,10 +5040,9 @@ def _assistant_message(text, tool_calls, preseeded=False, hit_cap=False):
         content = _strip_tool_markup(sp.unclosed_text).strip()
     if tool_calls:
         message = {"role": "assistant", "content": content or None, "tool_calls": tool_calls}
-        finish = "tool_calls"
     else:
         message = {"role": "assistant", "content": content}
-        finish = "length" if hit_cap else "stop"
+    finish = "length" if hit_cap else ("tool_calls" if tool_calls else "stop")
     if reasoning.strip():
         message["reasoning_content"] = reasoning
     return message, finish
@@ -4828,6 +5075,10 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
 
     include_usage: the request's stream_options.include_usage — a final
     usage chunk after the finish chunk, as in _sse_stream.
+
+    A held turn that has turned into a run of closing tags is stopped
+    (_junk_tail): the run is cut off, a call before it is kept, and with no
+    call the turn ends as "length", since the model never finished it.
     """
     def frame(delta, finish=None):
         return "data: " + json.dumps({
@@ -4858,6 +5109,8 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
     token_count = 0
     was_cancelled = False
     done = False  # set only after [DONE]; False in finally means the client left
+    junk_at = None  # where a runaway tail starts in gate.held, once seen (_junk_tail)
+    checked = 0  # len(gate.held) at the last _junk_tail look
     tool_calls = []
     raw = []  # the unprocessed generation, kept only for --debug (_log_raw_tool_turn)
 
@@ -4888,6 +5141,8 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
             token_count += 1
             if debug:
                 raw.append(token)
+            if junk_at is not None:
+                continue  # stopping: drain the seam until the worker lets go
             sent = False
             for f in route(splitter.feed(token)):
                 sent = True
@@ -4904,10 +5159,20 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
                 # which stops the generation now instead of at the end (#51).
                 yield frame({"content": ""})
                 last_out = time.monotonic()
-        yield from route(splitter.close())
-
-        # Capture state BEFORE the finally-block safety-net sets the token
-        was_cancelled = cancel.is_set()
+            if len(gate.held) - checked >= 500:
+                checked = len(gate.held)
+                junk_at = _junk_tail(gate.held)
+                if junk_at is not None:
+                    was_cancelled = cancel.is_set()  # a real cancel, before ours
+                    cancel.set()
+                    print(f"{datetime.now():%H:%M:%S} -- [{slot.device_name}] "
+                          f"stopped a runaway run of closing tags after "
+                          f"{token_count} tokens", flush=True)
+        if junk_at is None:
+            yield from route(splitter.close())
+            # Capture state BEFORE the finally-block safety-net sets the token
+            was_cancelled = cancel.is_set()
+        held = gate.held if junk_at is None else gate.held[:junk_at]
         if slot._stream_error is not None:
             yield frame({"content": f"\n[error: {explain_genai_error(slot._stream_error, slot)}]"},
                         "error")
@@ -4915,7 +5180,7 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
             return
         # Only the held text can contain a call: the gate released nothing
         # past an opener, and the bare-JSON case held the whole answer.
-        leftover, tool_calls = parse_tool_calls(gate.held, tools)
+        leftover, tool_calls = parse_tool_calls(held, tools)
         # A turn that ENDED inside <think> never reached the gate at all.
         # Qwen3-14B does exactly this: three well-formed calls inside a
         # <think> it never closed, streamed out as reasoning, and the turn
@@ -4929,15 +5194,18 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
                       f"{len(tool_calls)} tool call(s) recovered from an unclosed <think>",
                       flush=True)
         _log_raw_tool_turn(slot, "".join(raw), tool_calls)
+        hit_cap = _hit_token_cap(usage, token_count, getattr(gen, "max_new_tokens", None))
         if tool_calls:
             if leftover.strip():
                 yield frame({"content": leftover})
             for i, tc in enumerate(tool_calls):
                 yield frame({"tool_calls": [{"index": i, "id": tc["id"], "type": "function",
                                              "function": tc["function"]}]})
-            yield frame({}, "tool_calls")
+            yield frame({}, "length" if hit_cap else "tool_calls")
         else:
-            salvaged = _strip_tool_markup(gate.held)
+            salvaged = _strip_tool_markup(held)
+            if junk_at is not None and not _ANY_TAG_RE.sub("", salvaged).strip():
+                salvaged = ""  # the run was all there was
             if salvaged.strip():
                 yield frame({"content": salvaged})  # opener that never became a call
             elif not content_sent and splitter.ended_inside and splitter.unclosed_text.strip():
@@ -4945,9 +5213,7 @@ def _sse_tool_stream(slot, raw_messages, gen, tools, completion_id, created, t0,
                 # the answer too, or an agent sees an empty turn and stops.
                 yield frame({"content": _strip_tool_markup(splitter.unclosed_text).strip()})
             yield frame({}, "cancelled" if was_cancelled else
-                        ("length" if _hit_token_cap(usage, token_count,
-                                                    getattr(gen, "max_new_tokens", None))
-                         else "stop"))
+                        ("length" if hit_cap or junk_at is not None else "stop"))
         if include_usage:
             yield _usage_frame(completion_id, created, slot.model_name, usage)
         yield "data: [DONE]\n\n"
@@ -6715,6 +6981,22 @@ def _idle_watchdog(slots, idle_timeout, check_interval=30):
                 slot.lock.release()
 
 
+def _stall_watchdog(slots, limit, check_interval=15):
+    """Background thread: mark slots whose streamed generation has hung.
+
+    Why a thread and not the waiting stream itself: the client may have given
+    up long before the limit, and then nobody is reading the stream
+    (_check_stall has the incident).
+
+    In: the slot list and --stall-timeout. Out: never returns; daemon thread.
+    """
+    while True:
+        time.sleep(check_interval)
+        for slot in slots:
+            if slot:
+                slot._check_stall(limit)
+
+
 _banner_lock = threading.Lock()
 _banner_printed = False
 
@@ -6849,6 +7131,11 @@ def parse_args():
                         "(recommended for agent use; also auto-enables --prewarm). "
                         "--prewarm implies 0; an explicit nonzero timeout "
                         "combined with --prewarm is refused at startup.")
+    p.add_argument("--stall-timeout", type=int, default=STALL_TIMEOUT, metavar="SEC",
+                   help="Seconds a streamed generation may go without a single token "
+                        "before the slot is reported as hung in /health and waiting "
+                        "clients get an error (default: %(default)s; 0 disables). "
+                        "Must be longer than your longest prefill.")
     p.add_argument("--gpu-keepalive", type=int, default=GPU_KEEPALIVE_SEC, metavar="SEC",
                    help="Seconds of idle after which a DISCRETE GPU slot gets a "
                         f"1-token ping to stay resident (default: {GPU_KEEPALIVE_SEC}; "
@@ -7217,6 +7504,11 @@ def main():
               f"(Windows evicts dGPU VRAM at ~80s)", flush=True)
         threading.Thread(target=_gpu_keepalive,
                          args=(all_slots, args.gpu_keepalive),
+                         daemon=True).start()
+
+    if args.stall_timeout > 0:
+        threading.Thread(target=_stall_watchdog,
+                         args=([primary, secondary], args.stall_timeout),
                          daemon=True).start()
 
     if args.idle_timeout > 0:

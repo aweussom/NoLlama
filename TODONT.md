@@ -8,6 +8,30 @@ Entries whose verdict rests on a runtime, driver or plugin limitation carry a
 against. Runtimes change; a verdict with no date is a guess wearing a verdict's
 clothes. Re-walk them on each release (N-007). Design decisions carry none.
 
+## Parsed tool calls winning over `length` (2026-10 -> 2026-12-15)
+
+Idea: when a turn hit `max_tokens` but a tool call parsed out of it, report
+`finish_reason: "tool_calls"`. The turn is actionable, and the clients branch
+on that value.
+
+**Verdict: reversed.** [OBSERVED 2026-12-11, Glimmer on the B60, bench round
+nl16c] three answers ran to 16,384 tokens: one good call, then closing tags to
+the end. Each was reported as an ordinary call, so nopilot never learned that
+45 of the attempt's 65 minutes had gone to cut answers. `length` now wins and
+the calls are still in the message. The cost: Copilot Chat does not run a call
+that arrives with `length` (docs/dev/tool-calling.md).
+
+## `repetition_penalty` 1.05 as the cure for Glimmer's markup junk (2026-12-11)
+
+Idea: nl16c ran at penalty 1.0 and had three answers of pure closing tags;
+nl16d at 1.05 had none. So 1.05 fixes it.
+
+**Verdict: not shown.** nl16a and nl16b ran at 1.0 as well and had none either.
+One round of seven tasks varies by two passes or more on this model: the same
+setting scored 3 and 5. The runaway is stopped where it shows instead
+(`_junk_tail`), whatever the penalty. A fresh seed per request is no cure for
+repeated calls either: nl16r had one attempt send the same `sed` 45 times.
+
 ## `VLMPipeline.set_chat_template()` as the VLM no-think switch (2026-09-18)
 
 Idea: the LLM path turns thinking off structurally with

@@ -59,7 +59,26 @@ a real session rendered two bare `<tool_call>` markers into the assistant's
 reply [OBSERVED 2026-09-23, Qwen3-14B]. The prose is kept, the markers go, and
 a held block that was *only* markup emits nothing.
 
-See `render_tools_prompt` / `parse_tool_calls`.
+### Damaged Qwen-XML calls (2026-12-15)
+
+`_xml_calls` scans for the XML form instead of matching it with one regex.
+All of these came from Muse Glimmer on the B60, bench rounds nl15 and nl16
+[OBSERVED 2026-12-10 to 2026-12-12]:
+
+- **Markup inside an argument.** An agent editing NoLlama writes tool calls as
+  file content. `_param_end` takes the `</parameter>` that a tag follows and
+  that balances the openers inside the value, not the first one.
+- **No closing tag at all.** Taken as a call only when it is finished: a
+  declared tool, every `required` parameter present, nothing but closing tags
+  after it. A call cut in the middle of a value stays text, because running
+  half a `write` is worse than reporting none.
+- **Runaway closing tags.** One good call, then `</function></code></parameter>`
+  to `max_tokens` (14 minutes a time). `_junk_tail` sees 60 closing tags with
+  no word between them and `_sse_tool_stream` stops the generation. The call
+  before the run is kept. Streamed turns only.
+
+See `render_tools_prompt` / `parse_tool_calls`. Tests:
+`tests/test_tool_call_damage.py`.
 
 Client surfaces: Copilot Chat 0.53+, OpenCode and Zed hit
 `/v1/chat/completions` (delegates to `chat_completions`); `/api/chat` is
@@ -87,7 +106,8 @@ slot) and runs each chunk through two filters:
   character is `{`/`[` is held whole (the bare-JSON fallback has no opener).
 
 When generation ends, `parse_tool_calls(gate.held, tools)` produces the
-structured `tool_calls` deltas and `finish_reason: "tool_calls"`; an opener
+structured `tool_calls` deltas and `finish_reason: "tool_calls"` (`"length"`
+when `max_tokens` was hit, see below); an opener
 that never became a call is released as content. Only the held text can
 contain a call — nothing past an opener was ever released — so the
 pre-opener text is never re-sent.
@@ -120,6 +140,19 @@ Tests: `tests/test_stream_tools.py` drives the real `_sse_tool_stream` with
 a fake seam (fuzzed chunkings, keep-alives, false alarms, bare JSON, errors,
 legacy flag) — no model needed.
 
+## `length` wins over `tool_calls` (since 2026-12-15)
+
+A turn that hit `max_tokens` reports `length` even when a call parsed, and the
+calls are still sent. Before, the client could not tell that a turn was cut.
+What the clients do with it, read in their source 2026-12-15, not run:
+
+- **OpenCode** (dev branch) runs the calls that are complete and then continues
+  with a note to the model about the output limit.
+- **Copilot Chat** hands tool calls on only for `tool_calls` or `stop`. A cut
+  turn is reported as cut and the call is not run. That is how it treats
+  OpenAI's own API too.
+- **nopilot** handles `length` with calls.
+
 ## Heartbeat — why it exists
 
 A slow prefill on a big agent prompt trips client idle watchdogs
@@ -151,6 +184,22 @@ OpenVINO **can't cancel a blocked prefill**, so an aborted client leaves
 the generation churning — another reason to keep clients connected via
 heartbeat. (Same root cause as the `/v1/cancel` caveat: cancel relies on
 OpenVINO invoking the streamer callback.)
+
+### The heartbeat hides a hang, so a watchdog looks for one (2026-12-15)
+
+[OBSERVED 2026-12-11, Glimmer on the B60] a generate call never produced a
+token. One thread ran at a full core for over six hours and the driver did not
+reset. Every request queued behind it got keep-alives and looked alive.
+
+`_stall_watchdog` checks every 15 s how long the running streamed generation
+has been silent, counted from when it took the lock. Past `--stall-timeout`
+(1800 s, 0 = off) `_check_stall` sets the slot to `error` with the reason in
+`/health`, and every waiting stream ends with an error. It is a thread because
+the client may have left long before. Python cannot stop the native call, so a
+restart is the cure; if a token comes after all, the slot goes back to `ready`.
+
+The limit must exceed the longest prefill on the machine. Blocking
+(non-streamed) generations are not watched: they show no progress to judge by.
 
 ### Overlapping requests: OpenCode sends two per turn (2026-09-11)
 
