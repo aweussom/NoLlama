@@ -61,8 +61,8 @@
     "sha": "d15f4d91eccd11dd44f615ffdb539c61bf1f1e6e"
   },
   "OpenVINO/gemma-4-26b-a4b-it-int4-ov": {
-    "lastModified": "2026-11-05",
-    "sha": "7b3cbc98e24a9946e561f82c752ae26cd53fc660"
+    "lastModified": "2026-12-14",
+    "sha": "839507750c8389163331802323ab0d7d5e8a3d27"
   },
   "OpenVINO/gemma-4-E2B-it-int4-ov": {
     "lastModified": "2026-11-05",
