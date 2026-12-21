@@ -13,8 +13,8 @@
     "sha": "b997bba6efe1bc7bd577ae1ae9cbcfac8950f3a0"
   },
   "OpenVINO/Phi-3.5-mini-instruct-int4-cw-ov": {
-    "lastModified": "2026-06-18",
-    "sha": "dc27b4e451118b1e82c159a839476df02797837a"
+    "lastModified": "2026-12-15",
+    "sha": "7d7dc5b8db6281540fd9a1f62c65948796642ee8"
   },
   "OpenVINO/Phi-4-reasoning-int4-ov": {
     "lastModified": "2025-07-25",
@@ -37,8 +37,8 @@
     "sha": "9268a085a48d496cce87d569f008975258bb70df"
   },
   "OpenVINO/Qwen3-8B-int4-cw-ov": {
-    "lastModified": "2026-02-24",
-    "sha": "27ae5b116eb7e6df79bac2ca7b7c0c9f63f79cb7"
+    "lastModified": "2026-12-15",
+    "sha": "97ae8803550317b78a79336205d8ac271ec5f016"
   },
   "OpenVINO/Qwen3-Coder-30B-A3B-Instruct-int4-ov": {
     "lastModified": "2026-04-07",
@@ -53,24 +53,24 @@
     "sha": "a1f012cc2a41c26cd2be739b233f8c43983dc5c2"
   },
   "OpenVINO/Qwen3.5-4B-int4-ov": {
-    "lastModified": "2026-09-25",
-    "sha": "f2377291372c62c0114ee20a094261fa3b193b0b"
+    "lastModified": "2026-12-21",
+    "sha": "576e61485a78829dbff861104c34dd5b928fbc29"
   },
   "OpenVINO/Qwen3.8-27B-int4-ov": {
-    "lastModified": "2026-10-30",
-    "sha": "d15f4d91eccd11dd44f615ffdb539c61bf1f1e6e"
+    "lastModified": "2026-12-21",
+    "sha": "52254644d633bf2b9feb93d4468f59ecb615b466"
   },
   "OpenVINO/gemma-4-26b-a4b-it-int4-ov": {
     "lastModified": "2026-12-14",
     "sha": "839507750c8389163331802323ab0d7d5e8a3d27"
   },
   "OpenVINO/gemma-4-E2B-it-int4-ov": {
-    "lastModified": "2026-11-05",
-    "sha": "81a7dc381261ebcea9aac4849aac35496475b389"
+    "lastModified": "2026-12-18",
+    "sha": "bba0f030530ecfda1afec768dad584eee2abbb55"
   },
   "OpenVINO/gemma-4-E4B-it-int8-ov": {
-    "lastModified": "2026-11-05",
-    "sha": "b2a0529bc3cd694d7ce7e650b46e3084f65eb754"
+    "lastModified": "2026-12-18",
+    "sha": "4fee8d4863e9543d0077db073eb359684e3052a4"
   },
   "OpenVINO/phi-4-int4-ov": {
     "lastModified": "2025-05-26",
