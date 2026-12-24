@@ -25,6 +25,8 @@ Where this repo lives and where most measurements are taken.
 | Docker | Docker Desktop 4.87.0 / engine 29.7.2 |
 | venvs | `venv` — **OpenVINO 2026.5.0 + genai 2026.5.0.0, upgraded from 2026.4.1 on 2026-12-08; anything measured here before that is a 2026.4.1 number**; `venv-2026.5/` (genai 2026.5.0.0-3636, the #2086 reproduction; now the same stack as `venv`); `venv-nightly` (2026.5.0-23394, refreshed 2026-10-11) |
 
+**The B60 is out of this box temporarily (2026-12-24)**; an NVIDIA RTX 3060 sits in its place, and OpenVINO's `GPU` there is that card via OpenCL. NoLlama refuses non-Intel GPUs, so until the B60 is back an Intel GPU test means the 285K's iGPU or the laptop. The rest of this section describes the box with the B60 in it.
+
 **The clean Intel GPU test.** No other GPU vendor in play, so an enumeration
 result here is unambiguous. Also where the Docker work happens (#31) — the
 container GPU results in `DOCKER-INSTALL.md` are all from this box.
@@ -235,14 +237,14 @@ not load.
 | | |
 |---|---|
 | CPU | **Intel Core Ultra 9 285K** (Arrow Lake) |
-| GPU | NVIDIA RTX 5090 32 GB **+** Intel Xe-LPG iGPU |
-| NPU | **Intel AI Boost, present, status OK** |
+| GPU | NVIDIA RTX 5090 32 GB (driver `32.0.16.1742`) **+** Intel Xe-LPG iGPU (driver `32.0.101.9175`, dated 2026-11-04); OpenVINO enumerates the iGPU as `GPU.0` and the 5090 as `GPU.1` (checked 2026-12-24) |
+| NPU | **Intel AI Boost, present, status OK**, driver `32.0.100.5600` (checked 2026-12-24) |
 | RAM | 63 GB |
-| OS | Windows 11 Pro |
-| WSL | **2.9.8.0** (pre-release channel), Ubuntu, kernel 6.18.40.1 — includes the WSL Containers preview (`wslc.exe`) |
-| Docker | 29.4.1 — already installed |
-| venvs | `venv` — **OpenVINO 2026.4.1 + genai 2026.4.1.0, upgraded from 2026.3.0 on 2026-10-11; anything measured here before that date is a 2026.3.0 number**; `venv-nightly` (2026.5.0-23394, built 2026-10-11); `venv-2026.3` (transformers 5.4 — the one that knows `lfm2_moe`, use it for `-Convert`), `venv-2026.3.1` (scratch, runtime-version tests only, created 2026-09-11) |
-| Ollama | 0.34.0 (checked 2026-09-18), well stocked (gemma4, muse-glimmer, qwen3-coder-next, **qwen3.8:27b** q4_K_M pulled 2026-09-18 for the Bonsai comparison, …) |
+| OS | Windows 11 Pro 26300 (checked 2026-12-24) |
+| WSL | **3.0.5.0** (checked 2026-12-24; was 2.9.8.0 pre-release, which brought the WSL Containers preview `wslc.exe`), Ubuntu |
+| Docker | 29.10.1 (checked 2026-12-24) |
+| venvs | `venv` — **OpenVINO 2026.4.1 + genai 2026.4.1.0, upgraded from 2026.3.0 on 2026-10-11; anything measured here before that date is a 2026.3.0 number**; `venv-nightly` (2026.5.0-23394, built 2026-10-11); `venv-2026.3` (transformers 5.4 — the one that knows `lfm2_moe`, use it for `-Convert`), `venv-2026.3.1` (scratch, runtime-version tests only, created 2026-09-11); `venv-nemotron-main-2026.4.1` and `venv-nemotron-main-nightly` (2026.5.1.dev20261116), the Nemotron bisect stacks. **`venv` is one release behind the B60 box (2026.4.1 vs 2026.5.0) as of 2026-12-24** |
+| Ollama | 0.40.21 (checked 2026-12-24; was 0.34.0 on 2026-09-18), well stocked (gemma4, muse-glimmer, qwen3-coder-next, **qwen3.8:27b** q4_K_M pulled 2026-09-18 for the Bonsai comparison, …) |
 | Bonsai-demo | `C:\devel\Bonsai-demo` — PrismML's llama.cpp fork demo, release `prism-b10685`. **Three backends installed side by side**: `bin\vulkan` (what `setup.ps1` picked on its own), `bin\cuda` (13.3 build + cudart, added 2026-09-18) and `bin\cpu`. `start_llama_server.ps1` prefers `bin\cuda` when present. Its `setup.ps1` is patched on a local branch `fix/nvidia-smi-cuda-umd-version`; `main` there is untouched upstream. **The curated copy is the private fork `aweussom/Bonsai-demo`** (clone on the B60 box at `C:\devel\aweussom\Bonsai-demo`): upstream `main` + the fix + `bench/` with the harness, every result JSON and a README on reproducing the arms, including on a laptop iGPU. Point the 285K checkout's remote at the fork if the two should stop diverging |
 
 **Ollama runs Qwen3.8 with its MTP drafter by default** [OBSERVED 2026-09-18,
@@ -509,7 +511,7 @@ Read 2026-09-01:
 | Box | GPU driver | NPU driver |
 |---|---|---|
 | 258V laptop | `32.0.101.8991` (driver date 2026-08-24, **checked 2026-09-13**) — current | `32.0.100.5540` (2026-08-20) — current |
-| 285K | `32.0.101.8991` (**checked 2026-10-19**; Xe-LPG; the RTX 5090 is on `32.0.16.1692`) | `32.0.100.5540` (2026-08-20, **checked 2026-10-19**) — same as the laptop |
+| 285K | `32.0.101.9175` (2026-11-04, **checked 2026-12-24**; Xe-LPG; the RTX 5090 is on `32.0.16.1742`) | `32.0.100.5600` (**checked 2026-12-24**) |
 | B60 box | `32.0.101.8805` (re-checked 2026-09-13, unchanged) — **now the stale box** | none (no NPU) |
 
 **The laptop is no longer behind (2026-09-13)** — it is on `.8991`, the

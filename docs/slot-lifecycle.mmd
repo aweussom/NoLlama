@@ -2,10 +2,13 @@
 %% Drawn 2026-08-19 from nollama.py @ 85e796f.
 %% Updated 2026-09-01: --gpu-large-alloc manual override of the alloc gate (issue #24).
 %% Updated 2026-09-18: load probes the template for the no-think render (VLM slots).
+%% Updated 2026-12-24: GPU plugin props go in DEVICE_PROPERTIES, not flat (issue #64).
 %% Updated 2026-09-13: KV pool auto-size is device-typed (GPU takes the larger of
 %%   headroom-reserve and headroom/3; CPU keeps the fraction) and rounds; load
 %%   progress heartbeat added around the build.
+%% Updated 2026-12-24: GPU plugin props go in DEVICE_PROPERTIES, not flat (issue #64).
 %% Updated 2026-09-13: dGPU keepalive against WDDM idle eviction.
+%% Updated 2026-12-24: GPU plugin props go in DEVICE_PROPERTIES, not flat (issue #64).
 %% Updated 2026-09-13: the watchdog's ready-only guard is load-bearing (issue #38).
 %% Updated 2026-09-17: EmbedSlot — a non-generative slot with its own load path
 %%   and no idle unload (issue #43).
@@ -50,7 +53,7 @@ flowchart TB
   _gpu_large_alloc_props -.->|"yes: add<br/>GPU_ENABLE_LARGE_ALLOCATIONS"| pipebuild
   _gpu_large_alloc_props -->|"no (the common case)"| pipebuild
 
-  pipebuild{"pipeline build<br/>plugin_props = OFFLOAD_RATIO +<br/>large-allocation hint"}
+  pipebuild{"pipeline build<br/>OFFLOAD_RATIO + large-allocation hint<br/>scoped via DEVICE_PROPERTIES to this GPU<br/>(a CPU sub-compile rejects them flat, #64)"}
   pipebuild -->|NPU| npu_arch{"npu_arch_warning<br/>config.json model_type x<br/>DEVICE_ARCHITECTURE x<br/>OpenVINO version vs fixed-in"}
   npu_arch -->|"not a known-bad pairing,<br/>or runtime at/past the fix"| npu_pipe
   npu_arch -.->|"known bad on this NPU generation<br/>and runtime below the fix"| npu_warn["WARNING to stdout;<br/>load CONTINUES - never refuses"]

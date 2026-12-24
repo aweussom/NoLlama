@@ -2708,22 +2708,45 @@ class DeviceSlot:
         # [OBSERVED 2026-08-06] Qwen3-30B-A3B int4 runs in 2.35 GB resident at
         # ratio 90 on a 140V, while non-XMX iGPUs silently ignore it (TODONT.md).
         plugin_props = {}
+        gpu_props = {}
         if OFFLOAD_RATIO > 0 and self.device_name == "GPU":
-            plugin_props["OFFLOAD_RATIO"] = OFFLOAD_RATIO
+            gpu_props["OFFLOAD_RATIO"] = OFFLOAD_RATIO
             print(f"  [{self.device_name}] MoE disk offload on "
                   f"({OFFLOAD_RATIO}% of expert weights streamed)", flush=True)
         if self.device_name == "GPU":
             if GPU_LARGE_ALLOC:
-                plugin_props["GPU_ENABLE_LARGE_ALLOCATIONS"] = True
+                gpu_props["GPU_ENABLE_LARGE_ALLOCATIONS"] = True
                 print(f"  [{self.device_name}] large allocations enabled "
                       f"(--gpu-large-alloc)", flush=True)
             else:
                 large = _gpu_large_alloc_props(self.device_id, model_dir)
                 if large:
-                    plugin_props.update(large)
+                    gpu_props.update(large)
                     print(f"  [{self.device_name}] large allocations enabled — a "
                           f"weights buffer in this model exceeds the device's "
                           f"per-allocation cap", flush=True)
+        if gpu_props:
+            # Scoped to this GPU, never passed flat: a pipeline may compile
+            # part of the model on CPU even when asked for GPU, and the CPU
+            # plugin rejects any GPU-only key, failing the whole load
+            # [OBSERVED 2026-12-21, #64: Qwen4-35B-A3B VLM on OpenVINO/genai
+            # 2027.0 nightly, 140T iGPU — "Unsupported property
+            # GPU_ENABLE_LARGE_ALLOCATIONS by CPU plugin"]. DEVICE_PROPERTIES
+            # is applied only when compiling for the named device
+            # [OBSERVED 2026-12-24, OpenVINO/genai 2026.5.0 on the 5950X box,
+            # whose OpenVINO "GPU" was an RTX 3060 via OpenCL that day: flat
+            # key fails a CPU compile with that exact error, scoped key
+            # passes it, a GPU compile still reads back True / OFFLOAD_RATIO
+            # 50, and VLMPipeline(Qwen2.5-VL-3B, GPU) loads and answers with
+            # it. Same on the 285K, OpenVINO/genai 2026.4.1, Xe-LPG iGPU as
+            # GPU.0 beside an RTX 5090 as GPU.1: the key "GPU.0" reaches only
+            # GPU.0, "GPU.1" only GPU.1, a bare "GPU" every GPU, none the
+            # CPU — hence keyed by device_id. The server with
+            # --gpu-large-alloc --offload-ratio 50 loads Qwen2.5-VL-3B on the
+            # iGPU with prefix caching and answers text and image correctly.
+            # Not yet run on 2027.0, nor with a model that sub-compiles on
+            # CPU, so #64's own failure is not reproduced here].
+            plugin_props["DEVICE_PROPERTIES"] = {self.device_id: gpu_props}
 
         if vlm:
             VLMPipe = getattr(ovg, "VLMPipeline", None)
@@ -7014,7 +7037,8 @@ def _load_in_background(slot, model_dir, devices, port, ollama_port, banner_slot
         print(f"\n  [{slot.device_name}] ERROR: Failed to load model: {explain_genai_error(e, slot)}")
         if not any(s in str(e) for s in ("Could not find a model", "is truncated",
                                          "Compilation failed", "dynamic shape",
-                                         "exported with OpenVINO")):
+                                         "exported with OpenVINO",
+                                         "Unsupported property")):
             # Device-contention hint only where it's plausible — for a
             # missing/truncated model or a compiler failure it sends people
             # chasing ghosts (#17, #20 — the latter is literally titled
