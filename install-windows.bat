@@ -3,7 +3,7 @@ rem ===========================================================================
 rem  install-windows.bat -- NoLlama setup for people who just downloaded a ZIP
 rem
 rem  Double-click this file. It checks for the two things the real installer
-rem  (install.ps1) needs -- PowerShell 7 and Python 3.10+ -- offers to install
+rem  (install.ps1) needs -- PowerShell 7 and Python 3.11+ -- offers to install
 rem  whatever is missing via winget, then hands off to install.ps1.
 rem
 rem  Any arguments are passed straight through, so the installer's flags work
@@ -58,15 +58,15 @@ if not defined PWSH (
 )
 echo  [+] PowerShell 7 found.
 
-rem --- 2. Find Python 3.10+ ------------------------------------------------
+rem --- 2. Find Python 3.11+ ------------------------------------------------
 rem 'where python' is not enough: Windows ships a Store stub called python.exe
 rem that opens the Microsoft Store instead of running. Actually execute it.
 set "PYOK="
-python -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul && set "PYOK=1"
-if not defined PYOK py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)" >nul 2>nul && set "PYOK=1"
+python -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>nul && set "PYOK=1"
+if not defined PYOK py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>nul && set "PYOK=1"
 
 if not defined PYOK (
-    echo  Python 3.10+ is not installed ^(or only the Microsoft Store stub is^).
+    echo  Python 3.11+ is not installed ^(or only the Microsoft Store stub is^).
     echo.
     echo  The command to install it:
     echo.
@@ -81,7 +81,7 @@ if not defined PYOK (
     pause
     exit /b 0
 )
-echo  [+] Python 3.10+ found.
+echo  [+] Python 3.11+ found.
 
 rem --- 3. Hand off to the real installer ------------------------------------
 rem %* forwards our arguments to install.ps1. With -File, anything after the

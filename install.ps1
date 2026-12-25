@@ -271,6 +271,21 @@ if (Test-Path $VenvDir) {
             Remove-VenvOrExplain -Dir $VenvDir
             $venvOk = $false
         }
+        # A working venv on a Python the release has since dropped (3.10, gone
+        # with OpenVINO 2026.5) cannot meet requirements.txt's floor: pip would
+        # stop at "No matching distribution" and never name Python as the cause.
+        # It still runs, so ask before deleting it.
+        elseif ($genaiVer -and $OkMinors -and $venvPy -and ($OkMinors -notcontains $venvPy.Minor)) {
+            Write-Host "[!] $VenvName runs Python $($venvPy.Major).$($venvPy.Minor) with openvino-genai $genaiVer." -ForegroundColor Yellow
+            Write-Host "    Current OpenVINO needs Python 3.$($OkMinors[0]) - 3.$($OkMinors[-1]), so this venv cannot be upgraded." -ForegroundColor Yellow
+            $reply = Read-Host "    Delete it and rebuild on a supported Python? [y/N]"
+            if ($reply -notin @("y", "Y", "yes")) {
+                Write-Host "Nothing changed. The existing venv still works with start.ps1." -ForegroundColor Yellow
+                Pop-Location; exit 1
+            }
+            Remove-VenvOrExplain -Dir $VenvDir
+            $venvOk = $false
+        }
     }
     if ($venvOk) {
         if (-not $genaiVer) { $genaiVer = "openvino-genai not installed?" }
@@ -318,8 +333,8 @@ if (-not (Test-Path $VenvDir)) {
         $found = Get-PythonVersion -Cmd $c.Cmd -CmdArgs $c.CmdArgs
         if (-not $found) { continue }
         $ver = "$($found.Major).$($found.Minor)"
-        if ($found.Major -ne 3 -or $found.Minor -lt 10) {
-            $rejected += "$label -> Python $ver (too old, need 3.10+)"
+        if ($found.Major -ne 3 -or $found.Minor -lt 11) {
+            $rejected += "$label -> Python $ver (too old, need 3.11+)"
             continue
         }
         if ($OkMinors -and ($OkMinors -notcontains $found.Minor)) {
@@ -331,7 +346,7 @@ if (-not (Test-Path $VenvDir)) {
         break
     }
     if (-not $sysPython) {
-        $range = if ($OkMinors) { "3.$($OkMinors[0]) - 3.$($OkMinors[-1])" } else { "3.10+" }
+        $range = if ($OkMinors) { "3.$($OkMinors[0]) - 3.$($OkMinors[-1])" } else { "3.11+" }
         Write-Host "ERROR: no Python in the range OpenVINO supports ($range) was found." -ForegroundColor Red
         if ($rejected) {
             Write-Host "  Found, but unusable:" -ForegroundColor Yellow

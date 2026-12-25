@@ -24,9 +24,10 @@ MiniCPM5-2B, LFM2.5-2.6B, Qwen3-Coder-Next-int4, MiniCPM-OCR) [OBSERVED
         go there.
   - [ ] 285K: find its NoLlama checkout first, and ask before touching
         anything, since Ollama and ComfyUI live there.
-- [x] Floor: **stays 2026.4.1.** No registry entry needs 2026.5.0, since all
-      twelve ran on 2026.4.1 the same day. Raise it with the first entry that
-      names 2026.5.0 as its minimum (T-055, T-062). Container file brought
+- [x] Floor: **2026.5.1 since 2026-12-25** (Tommy). Intel's 2026-12-15
+      re-exports of the Qwen3-8B and Phi-3.5-mini int4-cw entries are built
+      with it. Neither has been run on 2026.5.1 on an NPU yet: do that with
+      the laptop upgrade above. Container file brought
       in step (it still said 2026.1.0).
 - [x] `docs/dev/runtime-stacks.md` and `install.ps1`'s Python range re-dated
       (`install.ps1` asks PyPI live; its OBSERVED line is from 2026-12-08).

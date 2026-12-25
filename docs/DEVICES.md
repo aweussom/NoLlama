@@ -38,7 +38,7 @@ will stop your CPU.
 - PowerShell 7+ (Windows PowerShell 5.1 is not supported; on Linux,
   see [Microsoft's install
   instructions](https://learn.microsoft.com/en-us/powershell/scripting/install/installing-powershell-on-linux))
-- Python 3.10+
+- Python 3.11+
 - OpenVINO 2026.1+ with openvino-genai
 - At least one of:
   - Intel Core Ultra (NPU + ARC iGPU)

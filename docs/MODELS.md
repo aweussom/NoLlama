@@ -465,7 +465,7 @@ spent two weeks needing a nightly runtime; OpenVINO **2026.3.1**
 `install.ps1` menu. The repo's `main` branch is a 2026.4-toolchain export
 that segfaults the 2026.3.x runtime at load (no error, the process just
 dies), so until 2026-10-25 the registry pinned the `2026.3.1` branch. The
-floor is 2026.4 now and the pin is gone: `main` passes `bare-probe.py`
+floor passed 2026.4 and the pin is gone: `main` passes `bare-probe.py`
 12/12 on the B60 and gives the same answers as the old branch through the
 server [OBSERVED 2026-10-25, driver 32.0.101.8976, 2026.4.1]. An older
 copy from the `2026.3.1` branch keeps working; no need to re-download.

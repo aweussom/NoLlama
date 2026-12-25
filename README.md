@@ -16,7 +16,7 @@ tool-calling on your Intel GPU or CPU.
 
 **No git?** Grab the [latest release ZIP](https://github.com/aweussom/NoLlama/releases/latest),
 unzip, then double-click `install-windows.bat` (Windows) or run `./install-linux.sh`. Both check for
-PowerShell 7 and Python 3.10+ and offer to install what is missing.
+PowerShell 7 and Python 3.11+ and offer to install what is missing.
 
 Already have those, or cloned the repo:
 
@@ -25,7 +25,7 @@ Already have those, or cloned the repo:
 .\start.ps1       # then open http://localhost:8000
 ```
 
-Needs Intel hardware, Python 3.10+, PowerShell 7+. Windows and Linux both work.
+Needs Intel hardware, Python 3.11+, PowerShell 7+. Windows and Linux both work.
 Details in [docs/DEVICES.md](docs/DEVICES.md).
 
 ## Use it from anything

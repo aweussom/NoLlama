@@ -43,16 +43,25 @@ if ! command -v pwsh >/dev/null 2>&1; then
 fi
 echo " [+] PowerShell 7 found."
 
-# --- 2. Python 3.10+ ---------------------------------------------------------
-if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
-    echo " Python 3.10+ not found. Install it with your package manager, e.g.:"
+# --- 2. Python 3.11+ ---------------------------------------------------------
+# Also by name: Ubuntu 22.04's python3 is 3.10, and install.ps1 picks up a
+# python3.12 installed beside it.
+PYOK=""
+for py in python3 python3.11 python3.12 python3.13 python3.14 python3.15; do
+    if "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' >/dev/null 2>&1; then
+        PYOK=1
+        break
+    fi
+done
+if [ -z "$PYOK" ]; then
+    echo " Python 3.11+ not found. Install it with your package manager, e.g.:"
     echo ""
     echo "   sudo apt install python3 python3-venv     # Ubuntu/Debian"
     echo "   sudo dnf install python3                  # Fedora/RHEL"
     echo ""
     exit 1
 fi
-echo " [+] Python 3.10+ found."
+echo " [+] Python 3.11+ found."
 
 # --- 3. Heads-up: Intel drivers ------------------------------------------------
 # Without the Intel userspace drivers, only the CPU is detected. That works,
