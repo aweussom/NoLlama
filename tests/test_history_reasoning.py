@@ -115,6 +115,79 @@ def test_preseeded_for_roles_keeps_the_template_default():
     assert slot.preseeded_for("roles") is True    # default render: as the template ends
 
 
+class _Tok:
+    chat_template = "<|start|>assistant to=commentary<|message|>"
+
+    def apply_chat_template(self, messages, add_generation_prompt):
+        return "".join(f"[{m['role']}]{m['content']}" for m in messages) + "[assistant]"
+
+
+def _slot(roles_for_tools):
+    slot = nollama.DeviceSlot.__new__(nollama.DeviceSlot)
+    slot.device_name, slot.roles_for_tools = "test", roles_for_tools
+    slot.pipe = type("P", (), {"get_tokenizer": lambda self: _Tok()})()
+    return slot
+
+
+def test_only_the_commentary_template_asks_for_roles_on_tool_turns():
+    assert nollama._wants_roles_for_tools(_Tok()) is True
+    old = _Tok()
+    old.chat_template = "<|start|>assistant to=self<|message|>"  # Glimmer 1.0
+    assert nollama._wants_roles_for_tools(old) is False
+    assert nollama._wants_roles_for_tools(object()) is False
+
+
+def test_always_renders_roles_without_any_thinking():
+    _, _, raw = _raw(_probe(None), tools=True)
+    slot = _slot(True)
+    assert slot.render_roles_prompt(raw) is None     # nothing kept: flattened stays
+    out = slot.render_roles_prompt(raw, always=True)
+    assert "[assistant]<tool_call>" in out and "[user]<tool_response" in out, out
+
+
+def _served_prompt(roles_for_tools, path, body):
+    """POST through the real route with a fake VLM slot; return what generate_vlm got."""
+    seen = {}
+    slot = _slot(roles_for_tools)
+    slot.model_type, slot.model_name, slot.model_dir = "vlm", "fake", None
+    slot._nothink_ok = slot.think_preseeded = False
+    slot.recent_prompts = []
+    slot.ensure_loaded = lambda: None
+
+    def fake(text_prompt, images, gen, raw_prompt=False, usage=None):
+        seen["prompt"], seen["raw"] = text_prompt, raw_prompt
+        return "ok"
+    slot.generate_vlm = fake
+    names = ("_route_request", "_tools_supported", "overall_status")
+    real = {n: getattr(nollama, n) for n in names}
+    nollama._route_request = lambda *a, **k: slot
+    nollama._tools_supported = lambda s: True
+    nollama.overall_status = lambda: "ready"
+    try:
+        app = nollama.ollama_app if path == "/api/chat" else nollama.app
+        r = app.test_client().post(path, json=body)
+        assert r.status_code == 200, r.get_data(as_text=True)[:300]
+    finally:
+        for n, f in real.items():
+            setattr(nollama, n, f)
+    return seen
+
+
+def test_both_surfaces_send_roles_only_for_tools_on_such_a_slot():
+    msgs = _probe(None)
+    ollama = [dict(m) for m in msgs]
+    ollama[1] = {"role": "assistant", "content": "", "tool_calls": [
+        {"function": {"name": "bash", "arguments": {"command": "date"}}}]}
+    for path, m in (("/v1/chat/completions", msgs), ("/api/chat", ollama)):
+        body = {"messages": m, "tools": TOOLS, "stream": False}
+        got = _served_prompt(True, path, body)
+        assert got["raw"] == "roles" and "[user]<tool_response" in got["prompt"], (path, got)
+        got = _served_prompt(False, path, body)                 # Glimmer 1.0, Qwen, gemma
+        assert got["raw"] is False and "[user]" not in got["prompt"], (path, got)
+    plain = {"messages": [{"role": "user", "content": "hi"}], "stream": False}
+    assert _served_prompt(True, "/v1/chat/completions", plain)["raw"] is False
+
+
 MODELS = os.path.join(os.path.expanduser("~"), "models")
 
 

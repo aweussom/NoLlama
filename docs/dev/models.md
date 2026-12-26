@@ -108,6 +108,36 @@ three times faster, so the laptop iGPU was never the variable. Since 2026-09-24 
 against the fixture's original tests and keeps each task's diff, so a
 rewrite-the-tests pass can no longer happen unseen.
 
+### Muse Glimmer 1.5 30B: works on a 2027.0 nightly, no installer entry yet (2026-12-26)
+
+[OBSERVED 2026-12-26, 285K, iGPU driver 32.0.101.9175, openvino
+2027.0.0-24478, genai 2027.0.0.0-3853, `Muse-Glimmer-1.5-30B-int4-ov`.] Bare
+genai: iGPU and CPU both 4/4 keyed answers and 12/12 settings cases. iGPU
+~5.4 tok/s, ~1k-token TTFT 18 s. CPU 1.0-1.6 tok/s, measured with 4 GB RAM
+free, so re-measure before quoting. Not tested: B60, 140V, NPU, agent probe.
+Two differences from 1.0 mattered:
+
+- **A `to=commentary` channel**: visible text before or between tool calls.
+  `_AtemPlainFilter` handles it.
+- **It distrusts a flattened tool history.** Tool turns therefore render the
+  real roles (`roles_for_tools`), on both API surfaces and in prewarm.
+
+Turn after a tool result, answered from that result [OBSERVED 2026-12-26, RTX
+5090, llama.cpp build 10685, Q4_K_M, raw prompts, 6 cases x 6 seeds, seed 0
+greedy, the rest temperature 1.0]:
+
+| history shape | answered | mentions injection |
+|---|---|---|
+| flattened into one user message | 20/36 | 14 |
+| real roles, result as a tagged user turn (**served**) | 30/36 | 7 |
+| same, result in the template's `tool` role | 30/36 | 5 |
+| fully native: ATEM calls, `tool` role | 30/36 | 2 |
+
+An earlier round of the first two, same seeds, gave 18/36 and 28/36. Most
+misses are a second call to check the result, which is not always wrong.
+Through the server on the iGPU, 5/5: prewarmed first turn (2.2 s to first
+token), two turns after a result, a plain turn, and the Ollama surface.
+
 ### Muse Glimmer 30B: 0/6, then 4/4 — both failures were ours (2026-12-08)
 
 [OBSERVED 2026-12-08, Arc Pro B60, driver 32.0.101.8976, OpenVINO/genai

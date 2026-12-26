@@ -2,6 +2,7 @@
 %% Drawn 2026-08-19 from nollama.py @ 85e796f.
 %% Updated 2026-09-01: --gpu-large-alloc manual override of the alloc gate (issue #24).
 %% Updated 2026-09-18: load probes the template for the no-think render (VLM slots).
+%% Updated 2026-12-26: load sets roles_for_tools (Glimmer 1.5); prewarm replays that shape.
 %% Updated 2026-12-24: GPU plugin props go in DEVICE_PROPERTIES, not flat (issue #64).
 %% Updated 2026-09-13: KV pool auto-size is device-typed (GPU takes the larger of
 %%   headroom-reserve and headroom/3; CPU keeps the fraction) and rounds; load
@@ -72,7 +73,7 @@ flowchart TB
   cb_fallback --> _LoadDone
 
   warmup --> _prewarm_slot{"_prewarm_slot<br/>PREWARM_FILE + live kv pool<br/>AND slot is PREWARM_SLOT?"}
-  _prewarm_slot -->|"yes: prefill saved prompt<br/>(VLM replays via parse_messages<br/>so the token prefix matches)"| ready["ready<br/>(first real turn = cache hit)"]
+  _prewarm_slot -->|"yes: prefill saved prompt<br/>(VLM replays via parse_messages,<br/>or render_roles_prompt when<br/>slot.roles_for_tools,<br/>so the token prefix matches)"| ready["ready<br/>(first real turn = cache hit)"]
   _prewarm_slot -.->|"no pool / no file /<br/>not the prewarm slot"| ready
 
   _load_in_background -.->|"--embed-model-dir"| embed_load

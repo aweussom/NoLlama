@@ -247,7 +247,9 @@ paths) — so the workflow is: run once → restart with `--prewarm`.
 - Covers **VLM slots** too (2026-08-18): capture on both API surfaces, and
   the startup prefill replays through `parse_messages`' flattening so the
   cached token prefix matches real requests. Measured, Glimmer/B60: first
-  turn after restart 12.4s → 0.65s TTFT.
+  turn after restart 12.4s → 0.65s TTFT. A slot with `roles_for_tools`
+  (Glimmer 1.5) serves tool turns with the real roles, so it is prewarmed
+  with that shape instead.
 - **Only one slot is prewarmed** (2026-09-13), resolved from topology in
   `main()` as `PREWARM_SLOT`: the GPU slot when it holds an LLM, else the
   primary. In an agent setup the other slot serves **side requests** —

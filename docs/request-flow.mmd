@@ -6,12 +6,13 @@
 %% Updated 2026-09-29: real usage on every path; stream_options.include_usage honoured (T-034).
 %% Updated 2026-10-02: the Ollama handlers pass a usage dict too; counts via ollama_counts (T-034).
 %% Updated 2026-12-08: earlier thinking sent back (reasoning_content / reasoning) reaches the template; VLMs via render_roles_prompt.
+%% Updated 2026-12-26: Glimmer 1.5 (roles_for_tools) renders the real roles on every tool turn, both surfaces and prewarm.
 %% Legend: solid = normal path, dashed = refused/degraded path,
 %%         ALL-CAPS nodes = prose annotations.
 %% Palette: route (blue) = request handling, gen (green) = generation paths,
 %%          client (yellow) = client-visible surfaces, warn (orange) = annotations.
 %% Updated 2026-12-15: _xml_calls scans the XML form; _junk_tail stops runaway closing tags; length wins over tool_calls.
-%% covers: nollama.py:_xml_calls,_xml_params,_param_end,_junk_tail,_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template
+%% covers: nollama.py:_xml_calls,_xml_params,_param_end,_junk_tail,_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template,_wants_roles_for_tools
 flowchart TB
   openai_client["OpenAI client<br/>POST /v1/chat/completions<br/>(port 8000 or 11434)"]
   ollama_client["Ollama client<br/>POST /api/chat | /api/generate"]
@@ -70,8 +71,10 @@ flowchart TB
   render_nothink_prompt --> _sse_tool_stream
   render_nothink_prompt --> generate_blocking
 
-  _maybe_capture_prewarm -->|"VLM + thinking in the history,<br/>no no-think marker"| render_roles_prompt
-  render_roles_prompt["render_roles_prompt<br/>the template over the REAL roles, so an earlier<br/>turn's thinking has a message to attach to (Glimmer:<br/>its to=self channel). raw_prompt='roles': seam skips<br/>its template, splitter keeps the template default.<br/>Clients that send no thinking never come here"]
+  _maybe_capture_prewarm -->|"VLM, no no-think marker, and<br/>thinking in the history, or tools +<br/>roles_for_tools"| render_roles_prompt
+  _wants_roles_for_tools["_wants_roles_for_tools<br/>set at load: Muse Glimmer whose template has a<br/>commentary channel (1.5). It takes a flattened<br/>tool result for an injection attempt"]
+  _wants_roles_for_tools -->|"slot.roles_for_tools"| render_roles_prompt
+  render_roles_prompt["render_roles_prompt<br/>the template over the REAL roles, so an earlier<br/>turn's thinking has a message to attach to (Glimmer:<br/>its to=self channel). raw_prompt='roles': seam skips<br/>its template, splitter keeps the template default.<br/>Otherwise clients that send no thinking<br/>never come here"]
   render_roles_prompt --> stream_vlm
   render_roles_prompt --> _sse_tool_stream
   render_roles_prompt --> generate_blocking
@@ -111,6 +114,6 @@ flowchart TB
   classDef client fill:#ffffcc,stroke:#b3b300,color:#000
   classDef warn fill:#fec,stroke:#a60,color:#000
   class chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,pathpick route
-  class stream_llm,stream_vlm,_sse_tool_stream,generate_blocking,parse_tool_calls,_xml_calls,_param_end,_junk_tail,render_nothink_prompt,render_roles_prompt,render_native_tool_prompt gen
+  class stream_llm,stream_vlm,_sse_tool_stream,generate_blocking,parse_tool_calls,_xml_calls,_param_end,_junk_tail,render_nothink_prompt,render_roles_prompt,_wants_roles_for_tools,render_native_tool_prompt gen
   class openai_client,ollama_client,refuse400,refuse503 client
   class GATED,NPUGATE warn

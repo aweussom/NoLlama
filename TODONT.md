@@ -8,6 +8,19 @@ Entries whose verdict rests on a runtime, driver or plugin limitation carry a
 against. Runtimes change; a verdict with no date is a guess wearing a verdict's
 clothes. Re-walk them on each release (N-007). Design decisions carry none.
 
+## Glimmer 1.5: native tool format instead of our XML with real roles (2026-12-26)
+
+Idea: Glimmer 1.5 takes a flattened tool history for an injection attempt, so
+render its own ATEM calls and `tool` role rather than our Qwen-XML in real roles.
+
+**Verdict: not worth it now.** Real roles took it from 20/36 to 30/36 turns
+answered. Putting the result in the `tool` role gave 30/36, and the fully
+native format 30/36 [OBSERVED 2026-12-26, RTX 5090, llama.cpp, Q4_K_M, 6 cases
+x 6 seeds]. Native did mention injection less often (2 against 7), so an agent
+probe that fails on suspicion would be a reason to try again. It would need a
+native renderer for VLM slots, which `--tool-template native` does not have.
+Table: `docs/dev/models.md`.
+
 ## Parsed tool calls winning over `length` (2026-10 -> 2026-12-15)
 
 Idea: when a turn hit `max_tokens` but a tool call parsed out of it, report

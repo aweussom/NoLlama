@@ -2635,6 +2635,7 @@ class DeviceSlot:
         self.supports_prefix_cache = True  # every DeviceSlot; Whisper/Embed slots lack the attr (getattr default False)
         self.kv_pool_gb = 0              # resolved KV pool for THIS slot (_resolve_kv_pool)
         self._atem = False               # Muse Glimmer channel stream needs translating
+        self.roles_for_tools = False     # VLM tool turns render the real roles (_wants_roles_for_tools)
         self.think_preseeded = False     # chat template opens <think> in the generation prompt (Qwen3.5/3.8)
         # VLM slots only: True when the tokenizer can render a no-think prompt
         # (enable_thinking=false as extra context) that ends in a CLOSED think
@@ -2690,6 +2691,11 @@ class DeviceSlot:
         if self._nothink_ok:
             print(f"  [{self.device_name}] no-think switch: pre-rendered prompt "
                   f"(VLMPipeline takes no ChatHistory)", flush=True)
+        self.roles_for_tools = bool(vlm and self._atem and get_tok
+                                    and _wants_roles_for_tools(get_tok()))
+        if self.roles_for_tools:
+            print(f"  [{self.device_name}] tool turns: real roles, not one "
+                  f"flattened message", flush=True)
 
     def _build_pipeline(self, model_dir, vlm):
         """Construct self.pipe for this device: NPU, CB with prefix cache, or plain.
@@ -3134,7 +3140,7 @@ class DeviceSlot:
                   f"failed ({e}); falling back to the pipeline's template", flush=True)
             return None
 
-    def render_roles_prompt(self, raw_messages):
+    def render_roles_prompt(self, raw_messages, always=False):
         """The chat template rendered over the real roles, earlier thinking included, or None.
 
         Why: a VLM slot otherwise gets the whole history flattened into one
@@ -3144,11 +3150,14 @@ class DeviceSlot:
         thinking in the model's native form: for Muse Glimmer the
         `assistant to=self` channel on every earlier turn [OBSERVED
         2026-12-08, genai 2026.5.0 Tokenizer.apply_chat_template].
-        Only called when the history carries thinking, so a client that does
-        not send it back (OpenCode) keeps the flattened prompt that Glimmer's
-        4/4 agent probe ran on.
+        Called when the history carries thinking, so a client that does
+        not send it back (OpenCode) keeps the flattened prompt that Glimmer
+        1.0's 4/4 agent probe ran on. Also called, with always=True, for every
+        tool turn on a slot with roles_for_tools (Glimmer 1.5), which cannot
+        be trusted with a flattened tool history (_wants_roles_for_tools).
 
-        Used only when the template actually keeps some of that thinking.
+        Without always, used only when the template actually keeps some of
+        that thinking.
         Templates differ, and on nopilot's probe history (thinking before the
         last user message) only Glimmer's kept it. Qwen3.5, Qwen3-VL,
         Qwen2.5-VL and gemma-4-26B rendered but dropped it, the Qwen3
@@ -3158,10 +3167,11 @@ class DeviceSlot:
         its shape for nothing, so they keep the flattened one.
 
         In: raw_messages with their reasoning_content (and image tags in the
-        text, which pass through as in render_nothink_prompt). Out: the
-        rendered prompt, for raw_prompt="roles"; None when the render fails
-        (said once per load) or keeps none of the thinking, and the caller
-        keeps the flattened prompt.
+        text, which pass through as in render_nothink_prompt); always=True
+        skips the kept-thinking test. Out: the rendered prompt, for
+        raw_prompt="roles"; None when the render fails (said once per load)
+        or keeps none of the thinking, and the caller keeps the flattened
+        prompt.
         """
         try:
             out = str(self.pipe.get_tokenizer().apply_chat_template(raw_messages, True))
@@ -3173,6 +3183,8 @@ class DeviceSlot:
                       f"template does not render here ({first[:120]}); earlier thinking "
                       f"sent back is not passed to it", flush=True)
             return None
+        if always:
+            return out
         kept = any(m["reasoning_content"].strip()[:60] in out
                    for m in raw_messages if m.get("reasoning_content"))
         return out if kept else None
@@ -4175,6 +4187,33 @@ def _prompt_preseeds_think(tokenizer):
     except Exception:
         return False
     return str(rendered).rstrip().endswith("<think>")
+
+
+def _wants_roles_for_tools(tokenizer):
+    """True when this Muse Glimmer's tool turns need the real roles (1.5, not 1.0).
+
+    Why: a VLM slot flattens the history into one user message, so a tool
+    result arrives as text the user typed. Glimmer 1.5 called that history an
+    injection attempt and spent its whole budget thinking about it; with the
+    roles rendered it answered [OBSERVED 2026-12-26, 285K iGPU, genai
+    2027.0.0.0-3853, Muse-Glimmer-1.5-30B-int4-ov, one greedy run each].
+    Over 36 turns per shape it answered from the tool result in 20 flattened
+    and 30 with roles [OBSERVED 2026-12-26, RTX 5090, llama.cpp build 10685,
+    Q4_K_M, raw prompts; docs/dev/models.md].
+    Glimmer 1.0 keeps the flattened prompt, which its 4/4 agent probe ran on.
+    Both say model_type muse_glimmer, so the template tells them apart: only
+    1.5's has the commentary channel.
+
+    Every tool turn, not only those with a tool result in the history: a
+    prompt that changed shape on the second turn would miss the prefix cache
+    and prefill an agent's whole system prompt again.
+
+    In: a genai Tokenizer. Out: bool; False when it exposes no template.
+    """
+    try:
+        return "to=commentary" in (tokenizer.chat_template or "")
+    except Exception:
+        return False
 
 
 _NOTHINK_CONTEXT = {"enable_thinking": False}
@@ -5498,9 +5537,16 @@ def _prewarm_slot(slot):
         if slot.model_type == "vlm":
             # Replay through the same flattening the serving path uses, so
             # the cached token prefix matches real requests (VLMPipeline
-            # takes a flattened string, not ChatHistory).
-            text_prompt, _, _ = parse_messages(raw_messages, max_dim)
-            slot.generate_vlm(text_prompt, [], gen)
+            # takes a flattened string, not ChatHistory). A slot whose tool
+            # turns render the roles is warmed with that shape instead: the
+            # saved prompt is an agent's, and agents send tools every turn.
+            text_prompt, _, raw = parse_messages(raw_messages, max_dim)
+            rendered = (slot.render_roles_prompt(raw, always=True)
+                        if slot.roles_for_tools else None)
+            if rendered is not None:
+                slot.generate_vlm(rendered, [], gen, raw_prompt="roles")
+            else:
+                slot.generate_vlm(text_prompt, [], gen)
         else:
             slot.generate_llm(raw_messages, gen)  # prefills -> populates prefix cache
         slot.prewarmed = True
@@ -6021,15 +6067,17 @@ def chat_completions():
         # seam; the VLM seam gets a prompt string, so the switch is applied
         # here by rendering that string ourselves (render_nothink_prompt).
         # Earlier thinking the client sent back needs the roles rendered too,
-        # or it has nowhere to go (render_roles_prompt). The no-think render
+        # or it has nowhere to go (render_roles_prompt), and Glimmer 1.5 needs
+        # them on every tool turn (roles_for_tools). The no-think render
         # already renders the roles, so it carries the thinking as well.
         raw_prompt = False
+        tool_roles = tools_active and slot.roles_for_tools
         if _no_think_requested(raw_messages):
             rendered = slot.render_nothink_prompt(raw_messages, images)
             if rendered is not None:
                 text_prompt, raw_prompt = rendered, True
-        elif any(m.get("reasoning_content") for m in raw_messages):
-            rendered = slot.render_roles_prompt(raw_messages)
+        elif tool_roles or any(m.get("reasoning_content") for m in raw_messages):
+            rendered = slot.render_roles_prompt(raw_messages, always=tool_roles)
             if rendered is not None:
                 text_prompt, raw_prompt = rendered, "roles"
         # Tool turns are buffered like the LLM path's (structured tool_calls
@@ -6384,8 +6432,14 @@ def ollama_chat():
 
     # VLM path (no streaming)
     if slot.model_type == "vlm":
+        raw_prompt = False
+        if tools_active and slot.roles_for_tools:  # Glimmer 1.5, as in chat_completions
+            rendered = slot.render_roles_prompt(raw_messages, always=True)
+            if rendered is not None:
+                text_prompt, raw_prompt = rendered, "roles"
         try:
-            text = slot.generate_vlm(text_prompt, images, gen, usage=usage)
+            text = slot.generate_vlm(text_prompt, images, gen, raw_prompt=raw_prompt,
+                                     usage=usage)
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
