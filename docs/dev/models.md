@@ -108,6 +108,42 @@ three times faster, so the laptop iGPU was never the variable. Since 2026-09-24 
 against the fixture's original tests and keeps each task's diff, so a
 rewrite-the-tests pass can no longer happen unseen.
 
+### Nemotron Cascade-3 30B-A3B: works on CPU, with three traps (2026-12-26)
+
+[OBSERVED 2026-12-26, 285K CPU, `nvidia/Nemotron-Labs-Cascade-3-30B-A3B`,
+exported with optimum-intel main 0ee909b, bare genai 2026.5.1 unless noted.]
+All three keyed answers right, needle found at 1k and 4k; 16k not run. Only
+the CPU is tested. The 285K iGPU has no XMX and could not load Lightning, the
+same architecture; B60 and 140V have not been tried. Not agent-probed.
+
+- **Export dtype.** Its `config.json` says `float32` over bfloat16 weights, so
+  a plain export would load about twice the memory [INFERRED, not tried].
+  Export from a copy whose config says `bfloat16`. Peak was still 118 GB
+  private, 147 GB commit, on a 64 GB box.
+- **Group size.** optimum-intel knows group size 64 by model name, and Cascade
+  is not on its list. The default 128 does not divide the experts' 1856, so
+  47 % of the parameters stayed float: 38.5 GB. `--group-size 64` gives
+  17.4 GB, 98 % int4.
+- **Denormals.** 8 tok/s, where Lightning does 23 on the same box and day with
+  an identical op graph and identical precisions. With
+  `CPU_DENORMALS_OPTIMIZATION="YES"` on `LLMPipeline`: **24 tok/s**, same
+  answers. NoLlama does not set it, so it serves Cascade at 8-11 tok/s.
+
+Through the server (genai 2027.0.0.0-3853): a plain answer and a tool call
+pass, the turn after a tool result failed ("I don't see a file named
+notes.txt"). Bare genai does the same with that prompt, with the prefix cache
+off, cold or warm, and at repetition penalty 1.0 or 1.05. What decides is the
+tool's name: `<tool_response name="read_file">` passed 4/4, without a name
+2 of 4 (one of those two passed only by quoting the result while denying it
+had the file). Greedy, two questions, one or two tools declared: a small
+sample. We write the name only when the client sends one on the tool message,
+and do not look it up from `tool_call_id`.
+
+Seen on the way, not chased: a `SchedulerConfig` with prefix caching OFF gives
+word salad from both Cascade and Lightning on the CPU, genai 2027.0.0.0-3853.
+NoLlama never builds that combination (`--no-prompt-cache` passes no
+scheduler config, and the plain pipeline is fine).
+
 ### Muse Glimmer 1.5 30B: works on a 2027.0 nightly, no installer entry yet (2026-12-26)
 
 [OBSERVED 2026-12-26, 285K, iGPU driver 32.0.101.9175, openvino
