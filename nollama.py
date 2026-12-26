@@ -3910,20 +3910,31 @@ class _AtemPlainFilter:
     could legitimately occur inside reasoning content — but the alternative
     is raw channel soup in every client. A recipient mentioned in prose is
     not followed by '<', so it stays reasoning.
+
+    Glimmer 1.5 adds to=commentary: text the user should see while the turn
+    goes on, usually one sentence before a tool call. It is answer text, and
+    afterwards the model may go back to to=self, so a turn can hold several
+    think blocks. Before this it stayed inside <think>, or leaked its header
+    when it came first [OBSERVED 2026-12-26, Muse-Glimmer-1.5-30B-int4-ov,
+    285K iGPU, genai 2027.0.0.0-3853: '...then tool.assistant to=commentaryI
+    am about to read notes.txt to find the code inside it.assistant to=self
+    Now tool call' + the call, --debug raw dump].
     """
 
-    _OPENERS = ("to=self", "to=user")
+    _OPENERS = ("to=self", "to=user", "to=commentary")
     _SWITCH = "assistant to=user"
+    _COMMENT = "assistant to=commentary"
+    _SELF = "assistant to=self"
     _TOOL_XML = "<atem:function_calls>"
     _HDR = "assistant to="
     _PARAM = "<parameter="
     _FUNC = "<function="
-    # A tool channel: any recipient but user/self, then the call's '<'. A
+    # A tool channel: any recipient but user/self/commentary, then the call's '<'. A
     # stray '>' and whitespace may sit between them ('assistant to=read>\n
     # <function=read>'). Without that allowance the call stayed inside
     # <think> [OBSERVED 2026-12-09, B60, CB backend, byte-identical to the
     # server's --debug dump].
-    _TOOL_HDR = re.compile(r"assistant to=(?!(?:user|self)(?![\w.]))([\w.]+)>?\s*(?=<)")
+    _TOOL_HDR = re.compile(r"assistant to=(?!(?:user|self|commentary)(?![\w.]))([\w.]+)>?\s*(?=<)")
     _LEAD_HDR = re.compile(r"to=([\w.]+)>?\s*(?=<)")
 
     def _header_call(self, buf, m):
@@ -3966,7 +3977,9 @@ class _AtemPlainFilter:
     def __init__(self):
         """Fresh filter, one per generation — state below is per-stream."""
         self._buf = ""
-        self._state = "header"  # header -> think | answer
+        # header -> think | commentary | answer. commentary can go back to
+        # think; answer is final.
+        self._state = "header"
 
     def _held_tail(self):
         """Length of the buffer tail that could be the start of a marker."""
@@ -4021,6 +4034,8 @@ class _AtemPlainFilter:
                     if opener == "to=self":
                         out.append("<think>")
                         self._state = "think"
+                    elif opener == "to=commentary":
+                        self._state = "commentary"
                     else:
                         self._state = "answer"
                     continue
@@ -4043,8 +4058,10 @@ class _AtemPlainFilter:
                 big = len(self._buf) + 1
                 i = self._buf.find(self._SWITCH)
                 j = self._buf.find(self._TOOL_XML)
+                n = self._buf.find(self._COMMENT)
                 h = self._TOOL_HDR.search(self._buf)
                 pos = {"switch": i if i >= 0 else big,
+                       "comment": n if n >= 0 else big,
                        "xml": j if j >= 0 else big,
                        "hdr": h.start() if h else big}
                 first = min(pos, key=pos.get)
@@ -4058,6 +4075,10 @@ class _AtemPlainFilter:
                             self._buf = self._buf[h.start():]
                         break
                     out.append(self._buf[:pos[first]] + "</think>\n")
+                    if first == "comment":
+                        self._buf = self._buf[n + len(self._COMMENT):]
+                        self._state = "commentary"
+                        continue
                     if first == "switch":
                         self._buf = self._buf[i + len(self._SWITCH):]
                     elif first == "hdr":
@@ -4074,6 +4095,31 @@ class _AtemPlainFilter:
                 self._buf = self._buf[-held:] if held else ""
                 if emit:
                     out.append(emit)
+                break
+            if self._state == "commentary":
+                # Visible text until the next channel. A tool header is left
+                # in the buffer for the answer state, which handles it.
+                hits = [(self._buf.find(mk), mk)
+                        for mk in (self._SELF, self._SWITCH, self._COMMENT)]
+                h = self._TOOL_HDR.search(self._buf)
+                hits.append((h.start() if h else -1, None))
+                hits = [x for x in hits if x[0] >= 0]
+                if hits:
+                    at, mk = min(hits, key=lambda x: x[0])
+                    out.append(self._buf[:at])
+                    self._buf = self._buf[at + len(mk or ""):]
+                    if mk is None:
+                        self._state = "answer"
+                    elif mk == self._SELF:
+                        out.append("\n<think>")
+                        self._state = "think"
+                    else:
+                        out.append("\n\n")
+                        self._state = "answer" if mk == self._SWITCH else "commentary"
+                    continue
+                held = self._header_tail()
+                out.append(self._buf[:-held] if held else self._buf)
+                self._buf = self._buf[-held:] if held else ""
                 break
             # answer: pass through, minus the header in front of each further
             # call ('</tool_call>assistant to=glob<tool_call>'), or the header

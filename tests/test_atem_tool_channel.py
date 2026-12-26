@@ -130,6 +130,45 @@ def test_reasoning_that_mentions_a_recipient_without_a_call_stays_reasoning():
     assert run_filter(text) == "<think>I could reply as assistant to=glob later.</think>\nok"
 
 
+# Glimmer 1.5's commentary channel. The first turn is what the model wrote on the
+# 285K iGPU (2026-12-26, genai 2027.0 nightly, --debug raw dump), shortened.
+CALL = ("<tool_call>\n<function=glob>\n<parameter=pattern>notes.txt</parameter>\n"
+        "</function>\n</tool_call>")
+SAY = "I am about to read notes.txt to find the code inside it."
+
+
+def split_at_every_offset(text):
+    """The filter's output, asserted identical for every single split point."""
+    whole = run_filter(text)
+    for c in range(1, len(text)):
+        assert run_filter(text, [c]) == whole, (c, run_filter(text, [c]))
+    assert run_filter(text, range(1, len(text))) == whole
+    return whole
+
+
+def test_commentary_between_reasoning_is_content():
+    out = split_at_every_offset(" to=selfUse commentary.assistant to=commentary" + SAY
+                                + "assistant to=selfNow tool callassistant to=glob" + CALL)
+    reasoning, rest = nollama._split_think(out)
+    content, calls = nollama.parse_tool_calls(rest, TOOLS)
+    assert "to=" not in out, out
+    assert content.strip() == SAY, repr(content)
+    assert "Use commentary." in reasoning and "Now tool call" in reasoning, reasoning
+    assert SAY not in reasoning, reasoning
+    assert [c["function"]["name"] for c in calls] == ["glob"], calls
+
+
+def test_commentary_first_then_call():
+    out = split_at_every_offset(" to=commentary" + SAY + "assistant to=glob" + CALL)
+    content, calls = nollama.parse_tool_calls(out, TOOLS)
+    assert content.strip() == SAY and len(calls) == 1, (content, calls)
+
+
+def test_commentary_then_answer():
+    out = split_at_every_offset("to=selfPlan.assistant to=commentaryWorking.assistant to=userDone.")
+    assert out == "<think>Plan.</think>\nWorking.\n\nDone.", repr(out)
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in sorted(globals().items()):

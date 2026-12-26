@@ -19,6 +19,7 @@
 %% Updated 2026-12-09: preseeded_for takes raw_prompt='roles'; the LLM seams carry reasoning_content into ChatHistory.
 %% Updated 2026-12-09: _AtemPlainFilter keeps a tool header's name when the call has no other (_header_call).
 %% Updated 2026-12-15: the seams keep a pulse; a stalled slot ends its waiting streams (_stall_error).
+%% Updated 2026-12-26: _AtemPlainFilter knows Glimmer 1.5's to=commentary channel (answer text).
 %% covers: nollama.py:_check_stall,_stall_error,_end_pulse,_stall_watchdog,_header_call,_rebuild_vlm_pipe,extract_usage,usage_block,_hit_token_cap,ollama_counts,_usage_frame,_apply_tuning,_tuning_for,_model_family,_apply_thinking_switch,_no_think_requested,_nothink_render_ok,render_nothink_prompt,preseeded_for,stream_tokens,stream_vlm_tokens,_reset_vlm_state,_vlm_penalty_guard,_is_placeholder_bounds_error,_note_poisoned,_is_poisoned_context_error,stream_llm,stream_vlm,_sse_stream,_ollama_stream_chat,_ollama_stream_generate,generate_llm,generate_vlm,cancel,explain_genai_error,_AtemPlainFilter,_ThinkSplitter,_split_think,_ToolCallGate,_prompt_preseeds_think,_pythonic_calls,_strip_tool_markup
 flowchart TB
   stream_tokens["DeviceSlot.stream_tokens<br/>SEAM between backend and protocol.<br/>Owns: worker thread, lock, binding the<br/>caller's per-request cancel token to<br/>slot._cancel INSIDE the lock, _stream_error.<br/>A token already set at lock time skips<br/>generate (client left while queued).<br/>Yields str chunk, or None after
@@ -139,7 +140,7 @@ flowchart TB
   tool_stream --> splitter
   tool_stream --> gate
 
-  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text,<br/>and 'assistant to=NAME' glued onto a<br/>call's markup closes think, header dropped,<br/>or turned into the missing &lt;tool_call&gt; /<br/>&lt;function=NAME&gt; when it is the call's only<br/>opener or name (_header_call).<br/>(GenAI strips the markers)"]
+  atem["_AtemPlainFilter<br/>Glimmer channel routing -> think tags.<br/>Keys on detokenized<br/>'to=self' / 'assistant to=user' text,<br/>and 'assistant to=NAME' glued onto a<br/>call's markup closes think, header dropped,<br/>or turned into the missing &lt;tool_call&gt; /<br/>&lt;function=NAME&gt; when it is the call's only<br/>opener or name (_header_call).<br/>'to=commentary' (Glimmer 1.5) is answer text,<br/>and to=self may follow it again.<br/>(GenAI strips the markers)"]
   stream_vlm_tokens --> atem
   atem --> splitter
 
