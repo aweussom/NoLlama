@@ -6,13 +6,14 @@
 %% Updated 2026-09-29: real usage on every path; stream_options.include_usage honoured (T-034).
 %% Updated 2026-10-02: the Ollama handlers pass a usage dict too; counts via ollama_counts (T-034).
 %% Updated 2026-12-08: earlier thinking sent back (reasoning_content / reasoning) reaches the template; VLMs via render_roles_prompt.
+%% Updated 2026-12-26: templates that match a literal tool_response tag get it without the tool's name.
 %% Updated 2026-12-26: Glimmer 1.5 (roles_for_tools) renders the real roles on every tool turn, both surfaces and prewarm.
 %% Legend: solid = normal path, dashed = refused/degraded path,
 %%         ALL-CAPS nodes = prose annotations.
 %% Palette: route (blue) = request handling, gen (green) = generation paths,
 %%          client (yellow) = client-visible surfaces, warn (orange) = annotations.
 %% Updated 2026-12-15: _xml_calls scans the XML form; _junk_tail stops runaway closing tags; length wins over tool_calls.
-%% covers: nollama.py:_xml_calls,_xml_params,_param_end,_junk_tail,_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template,_wants_roles_for_tools
+%% covers: nollama.py:_xml_calls,_xml_params,_param_end,_junk_tail,_history_reasoning,_raw_entry,render_roles_prompt,_hit_token_cap,chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,_sse_tool_stream,_assistant_message,parse_tool_calls,render_native_tool_prompt,_load_native_template,_wants_roles_for_tools,_wants_bare_tool_tag
 flowchart TB
   openai_client["OpenAI client<br/>POST /v1/chat/completions<br/>(port 8000 or 11434)"]
   ollama_client["Ollama client<br/>POST /api/chat | /api/generate"]
@@ -26,6 +27,8 @@ flowchart TB
   _route_request{"_route_request"}
   _tools_supported{"_tools_supported<br/>device in GPU,CPU?"}
   prepare_messages_for_tools["prepare_messages_for_tools<br/>tool specs into system prompt,<br/>history tool_calls back to XML,<br/>tool results as tagged user turns"]
+  _wants_bare_tool_tag["_wants_bare_tool_tag<br/>set at load: Qwen3/3.5/3.8 templates match<br/>a literal tool_response tag, so a named<br/>one would read as a new question"]
+  _wants_bare_tool_tag -->|"slot.bare_tool_tag:<br/>no names"| prepare_messages_for_tools
   _maybe_capture_prewarm["_maybe_capture_prewarm<br/>save big agent prompt for next startup"]
 
   stream_llm["stream_llm<br/>SSE tokens + keepalive"]
@@ -113,7 +116,7 @@ flowchart TB
   classDef gen fill:#e6ffe6,stroke:#00b300,color:#000
   classDef client fill:#ffffcc,stroke:#b3b300,color:#000
   classDef warn fill:#fec,stroke:#a60,color:#000
-  class chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_maybe_capture_prewarm,pathpick route
+  class chat_completions,ollama_chat,ollama_generate,ollama_v1_chat_completions,parse_messages,_route_request,_tools_supported,prepare_messages_for_tools,_wants_bare_tool_tag,_maybe_capture_prewarm,pathpick route
   class stream_llm,stream_vlm,_sse_tool_stream,generate_blocking,parse_tool_calls,_xml_calls,_param_end,_junk_tail,render_nothink_prompt,render_roles_prompt,_wants_roles_for_tools,render_native_tool_prompt gen
   class openai_client,ollama_client,refuse400,refuse503 client
   class GATED,NPUGATE warn

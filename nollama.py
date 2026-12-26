@@ -2070,14 +2070,16 @@ def _tool_calls_to_text(tool_calls):
     return "\n".join(blocks)
 
 
-def prepare_messages_for_tools(messages, tools):
+def prepare_messages_for_tools(messages, tools, name_results=True):
     """Normalize OpenAI messages for a tool-enabled turn.
 
     - Injects/extends a system message describing the tools.
     - Renders prior assistant tool_calls back into the model's XML so the
       conversation stays coherent across turns.
     - Folds `tool` result messages into tagged user content (works regardless
-      of whether the chat template knows the `tool` role).
+      of whether the chat template knows the `tool` role), carrying the
+      tool's name when the client sent one. name_results=False leaves the tag
+      bare, for templates that match it literally (_wants_bare_tool_tag).
     """
     tool_prompt = render_tools_prompt(tools)
     out = []
@@ -2102,7 +2104,7 @@ def prepare_messages_for_tools(messages, tools):
             continue
 
         if role == "tool":
-            name = msg.get("name", "")
+            name = msg.get("name", "") if name_results else ""
             result = content if isinstance(content, str) else json.dumps(content)
             tag = f' name="{name}"' if name else ""
             out.append({"role": "user",
@@ -2635,6 +2637,7 @@ class DeviceSlot:
         self.supports_prefix_cache = True  # every DeviceSlot; Whisper/Embed slots lack the attr (getattr default False)
         self.kv_pool_gb = 0              # resolved KV pool for THIS slot (_resolve_kv_pool)
         self._atem = False               # Muse Glimmer channel stream needs translating
+        self.bare_tool_tag = False       # tool results go out as a bare <tool_response> (_wants_bare_tool_tag)
         self.roles_for_tools = False     # VLM tool turns render the real roles (_wants_roles_for_tools)
         self.think_preseeded = False     # chat template opens <think> in the generation prompt (Qwen3.5/3.8)
         # VLM slots only: True when the tokenizer can render a no-think prompt
@@ -2691,6 +2694,7 @@ class DeviceSlot:
         if self._nothink_ok:
             print(f"  [{self.device_name}] no-think switch: pre-rendered prompt "
                   f"(VLMPipeline takes no ChatHistory)", flush=True)
+        self.bare_tool_tag = _wants_bare_tool_tag(get_tok() if get_tok else None)
         self.roles_for_tools = bool(vlm and self._atem and get_tok
                                     and _wants_roles_for_tools(get_tok()))
         if self.roles_for_tools:
@@ -4187,6 +4191,23 @@ def _prompt_preseeds_think(tokenizer):
     except Exception:
         return False
     return str(rendered).rstrip().endswith("<think>")
+
+
+def _wants_bare_tool_tag(tokenizer):
+    """True when the chat template finds tool results by a literal `<tool_response>`.
+
+    Why: Qwen3, Qwen3.5 and Qwen3.8 look for the last real question with
+    content.startswith('<tool_response>'). A tag carrying the tool's name
+    fails that test, so the result counts as a new question and the thinking
+    from the running tool chain is dropped. Qwen3-Coder, Qwen3-VL, Nemotron
+    and LFM2 have no such test [OBSERVED 2026-12-26, templates on disk].
+
+    In: a genai Tokenizer, or None. Out: bool; False without a template.
+    """
+    try:
+        return bool(re.search(r"""startswith\(\s*['"]<tool_response>""", tokenizer.chat_template or ""))
+    except Exception:
+        return False
 
 
 def _wants_roles_for_tools(tokenizer):
@@ -5995,7 +6016,9 @@ def chat_completions():
     if tools_active:
         try:
             text_prompt, images, raw_messages = parse_messages(
-                prepare_messages_for_tools(messages, tools), max_dim)
+                prepare_messages_for_tools(
+                    messages, tools, name_results=not getattr(slot, "bare_tool_tag", False)),
+                max_dim)
         except Exception as e:
             return openai_error(f"Failed to parse request: {e}")
         # --tool-template native: LLM slots only. A VLM prompt carries
@@ -6382,7 +6405,8 @@ def ollama_chat():
         # Render tool specs + prior calls into the prompt. Images ride along
         # untouched — a screenshot plus tool specs is a legitimate agent turn
         # on a VLM slot.
-        internal_messages = prepare_messages_for_tools(ollama_messages, tools)
+        internal_messages = prepare_messages_for_tools(
+            ollama_messages, tools, name_results=not getattr(slot, "bare_tool_tag", False))
     elif tools:
         print(f"{datetime.now():%H:%M:%S} -- [{slot.device_name}] [Ollama] "
               f"tools ignored (GPU-only feature)", flush=True)

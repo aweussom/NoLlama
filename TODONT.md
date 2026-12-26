@@ -8,6 +8,29 @@ Entries whose verdict rests on a runtime, driver or plugin limitation carry a
 against. Runtimes change; a verdict with no date is a guess wearing a verdict's
 clothes. Re-walk them on each release (N-007). Design decisions carry none.
 
+## Looking up the tool's name for `<tool_response>` from `tool_call_id` (2026-12-26)
+
+Idea: clients that send only the call id give the model an anonymous result,
+and Nemotron Cascade-3 then denied having the file. So put the name in the tag.
+
+**Verdict: no effect, taken out again.** The first look was 4/4 with a name
+against 2/4 without, on two questions. On six questions and three seeds it was
+15/18 both ways [OBSERVED 2026-12-26, 285K CPU, genai 2027.0.0.0-3853]. It is
+also harmful for Qwen3, Qwen3.5 and Qwen3.8, whose templates only recognise a
+bare `<tool_response>` (`_wants_bare_tool_tag`; `docs/dev/tool-calling.md`).
+
+## `CPU_DENORMALS_OPTIMIZATION` on CPU slots (2026-12-26)
+
+Idea: Nemotron Cascade-3 decoded at 8 tok/s on the 285K and at 24 with the
+switch on, so set it for every CPU chat slot.
+
+**Verdict: no effect, not added.** The A/B was one run per arm, minutes apart,
+on a box that was slow by itself in between. Interleaved, Cascade does ~23
+tok/s with and without it, Nano-4B ~26 with and without. Six more models or
+boxes (Lightning, Qwen2.5-VL on both CPUs, Qwen3-8B, Qwen3.5-4B, LFM2-8B) show
+no difference either, and greedy text is identical in all [OBSERVED
+2026-12-26, 285K and 5950X, genai 2026.5.1].
+
 ## Glimmer 1.5: native tool format instead of our XML with real roles (2026-12-26)
 
 Idea: Glimmer 1.5 takes a flattened tool history for an injection attempt, so

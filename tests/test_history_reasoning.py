@@ -36,8 +36,8 @@ def _probe(field):
             {"role": "user", "content": "Did you choose a codeword?"}]
 
 
-def _raw(messages, tools=False):
-    msgs = nollama.prepare_messages_for_tools(messages, TOOLS) if tools else messages
+def _raw(messages, tools=False, named=True):
+    msgs = nollama.prepare_messages_for_tools(messages, TOOLS, named) if tools else messages
     return nollama.parse_messages(msgs, 1024)
 
 
@@ -188,6 +188,19 @@ def test_both_surfaces_send_roles_only_for_tools_on_such_a_slot():
     assert _served_prompt(True, "/v1/chat/completions", plain)["raw"] is False
 
 
+def test_a_template_that_matches_the_tag_literally_gets_it_bare():
+    tok = _Tok()
+    tok.chat_template = "{% if m.content.startswith('<tool_response>') %}"  # Qwen3, 3.5, 3.8
+    assert nollama._wants_bare_tool_tag(tok) is True
+    assert nollama._wants_bare_tool_tag(_Tok()) is False
+    assert nollama._wants_bare_tool_tag(None) is False
+    msgs = _probe(None)
+    msgs[2]["name"] = "bash"                     # even when the client names it
+    for bare, want in ((True, "<tool_response>\n"), (False, '<tool_response name="bash">')):
+        slot_msgs = nollama.prepare_messages_for_tools(msgs, TOOLS, name_results=not bare)
+        assert any(m["content"].startswith(want) for m in slot_msgs), (bare, slot_msgs)
+
+
 MODELS = os.path.join(os.path.expanduser("~"), "models")
 
 
@@ -235,7 +248,7 @@ def test_qwen_in_chain_thinking_does_get_the_roles_render():
     # Qwen3 convention keeps it, so the roles render is used. Qwen3.5 is a thinking VLM;
     # Qwen3-VL-8B-Instruct does not think and its template has no such field.
     msgs = _probe("reasoning_content")[:3]
-    _, _, raw = _raw(msgs, tools=True)
+    _, _, raw = _raw(msgs, tools=True, named=False)  # as its slot does: bare_tool_tag
     if not os.path.isdir(os.path.join(MODELS, "Qwen3.5-4B-int4-ov")):
         print("     (skipped: no Qwen3.5 on this box)")
         return

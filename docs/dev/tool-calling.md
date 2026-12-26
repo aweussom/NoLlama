@@ -27,6 +27,11 @@ into OpenAI/Ollama `tool_calls`.
 
 **That one dialect is spoken to every model** — tool list, the model's own
 prior calls, and tool results (as `user` turns in `<tool_response>`).
+A result carries its tool's name (`<tool_response name="read_file">`) when the
+client sends one. Exception: templates that
+test `startswith('<tool_response>')` (Qwen3, Qwen3.5, Qwen3.8) get the bare
+tag, because a named one reads as a new user question there and the running
+chain's thinking is dropped (`_wants_bare_tool_tag`).
 `--tool-template native` (experimental, OpenAI endpoint, genai LLM slots)
 renders the model's own `chat_template.jinja` instead: LFM2.5 gets
 `List of tools: [...]`, Pythonic call history and a `tool` role; Qwen3 gets

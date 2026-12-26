@@ -209,6 +209,20 @@ Its NoLlama venv was on **OpenVINO 2026.1** and was upgraded to **2026.3** on
 2026-08-24 — byte-identical build strings to the B60 box, so results from the
 two are now comparable.
 
+**CPU numbers from this box come at two speeds, about 3x apart** [OBSERVED
+2026-12-26, "Optimal ytelse" power plan, OpenVINO 2026.5.1 and 2027.0.0-24478].
+In a slow spell every OpenVINO thread on the machine runs on one logical core
+(no. 23) and the other P-cores idle: Nemotron Nano-4B 8.4 tok/s against 25,
+Lightning and Cascade-3 8 against 23, an 8-thread matmul 23/s against 107.
+Spells lasted from one 2 s sample to at least 3 minutes and hit bare genai and
+the server alike. OpenVINO still picks 8 threads; process and thread affinity,
+CPU sets, EcoQoS and core parking showed no limit, and no other process was
+busy. Cause unknown; Windows or Intel's scheduling is the suspect [INFERRED].
+**So: interleave the arms of any CPU comparison here, repeat them, and watch
+per-core load.** Two one-off comparisons that day gave false causes (a
+denormals switch, then our own server). Older CPU numbers from this box may
+have been taken in a slow spell.
+
 **Its iGPU is the stock-cap, no-XMX class the community reports come from**
 [OBSERVED 2026-09-11]: `OPTIMIZATION_CAPABILITIES` has no `GPU_HW_MATMUL`, and
 a 60k-char (12,825-token) prompt through bare genai on `SmolLM3-3B-int8-cw`

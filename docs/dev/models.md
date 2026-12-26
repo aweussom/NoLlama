@@ -108,7 +108,7 @@ three times faster, so the laptop iGPU was never the variable. Since 2026-09-24 
 against the fixture's original tests and keeps each task's diff, so a
 rewrite-the-tests pass can no longer happen unseen.
 
-### Nemotron Cascade-3 30B-A3B: works on CPU, with three traps (2026-12-26)
+### Nemotron Cascade-3 30B-A3B: works on CPU, with two export traps (2026-12-26)
 
 [OBSERVED 2026-12-26, 285K CPU, `nvidia/Nemotron-Labs-Cascade-3-30B-A3B`,
 exported with optimum-intel main 0ee909b, bare genai 2026.5.1 unless noted.]
@@ -124,20 +124,20 @@ same architecture; B60 and 140V have not been tried. Not agent-probed.
   is not on its list. The default 128 does not divide the experts' 1856, so
   47 % of the parameters stayed float: 38.5 GB. `--group-size 64` gives
   17.4 GB, 98 % int4.
-- **Denormals.** 8 tok/s, where Lightning does 23 on the same box and day with
-  an identical op graph and identical precisions. With
-  `CPU_DENORMALS_OPTIMIZATION="YES"` on `LLMPipeline`: **24 tok/s**, same
-  answers. NoLlama does not set it, so it serves Cascade at 8-11 tok/s.
+**Speed: ~23 tok/s decode, the same as Lightning.** Plain or prefix-caching
+pipeline, `CPU_DENORMALS_OPTIMIZATION` default or on: 21.7-23.1 in all four,
+interleaved. An earlier version of this note said 8 tok/s without the denormals
+switch and 24 with it. That was wrong: the 285K had slow spells that hour
+(`docs/dev/machines.md`), and one of them fell on the runs without it.
 
 Through the server (genai 2027.0.0.0-3853): a plain answer and a tool call
-pass, the turn after a tool result failed ("I don't see a file named
-notes.txt"). Bare genai does the same with that prompt, with the prefix cache
-off, cold or warm, and at repetition penalty 1.0 or 1.05. What decides is the
-tool's name: `<tool_response name="read_file">` passed 4/4, without a name
-2 of 4 (one of those two passed only by quoting the result while denying it
-had the file). Greedy, two questions, one or two tools declared: a small
-sample. We write the name only when the client sends one on the tool message,
-and do not look it up from `tool_call_id`.
+pass. The turn after a tool result failed 2 of 2 on one question: once it
+denied having the file it had just read, once it thought until 500 tokens ran
+out. Bare genai does the same, with the prefix cache off, cold or warm. Over
+six questions it used the result in 30 of 36 turns (3 seeds, seed 0 greedy,
+the rest temperature 0.7, repetition penalty 1.05); the misses are denials,
+endless thinking and calling again. Naming the tool in the result does not
+help (`TODONT.md`). So: usable, not trusted for agents until probed.
 
 Seen on the way, not chased: a `SchedulerConfig` with prefix caching OFF gives
 word salad from both Cascade and Lightning on the CPU, genai 2027.0.0.0-3853.
